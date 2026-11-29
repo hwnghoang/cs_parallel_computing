@@ -11,6 +11,7 @@ import csv
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 from typing import Dict, List, Tuple
@@ -23,16 +24,13 @@ import numpy as np
 # Automatically detect concurrent_set-v2.cpp or concurrent_set.cpp
 CPP_FILE = "concurrent_set-v2.cpp" if os.path.exists("concurrent_set-v2.cpp") else "concurrent_set.cpp"
 HPP_FILE = "concurrent_set.hpp"
-OUTPUT_DIR = "output"
-EXE_NAME = os.path.join(
-    OUTPUT_DIR,
-    "concurrent_set_test.exe" if platform.system() == "Windows" else "concurrent_set_test",
-)
-TSAN_EXE_NAME = os.path.join(OUTPUT_DIR, "concurrent_set_tsan")
-CSV_OUTPUT = os.path.join(OUTPUT_DIR, "benchmark_results.csv")
-CHART_OUTPUT = os.path.join(OUTPUT_DIR, "benchmark_comparison.png")
-PRIORITY_CSV_OUTPUT = os.path.join(OUTPUT_DIR, "priority_benchmark_results.csv")
-PRIORITY_CHART_OUTPUT = os.path.join(OUTPUT_DIR, "priority_benchmark_comparison.png")
+OUTPUT_DIR = ""
+EXE_NAME = ""
+TSAN_EXE_NAME = ""
+CSV_OUTPUT = ""
+CHART_OUTPUT = ""
+PRIORITY_CSV_OUTPUT = ""
+PRIORITY_CHART_OUTPUT = ""
 
 # Benchmark configuration
 THREAD_COUNTS = [1, 2, 4, 8, 12]
@@ -46,6 +44,31 @@ BENCH_KEY_RANGE = 100000  # List size ~50000 elements (50% pre-populated)
 BENCH_TRIALS = 3          # Number of trials to average per data point
 PRIORITY_BENCH_DURATION_MS = 1000
 PRIORITY_INITIAL_SIZE = 1000
+
+
+def sanitize_machine_name(name: str) -> str:
+    safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name.strip())
+    safe_name = re.sub(r"\s+", "_", safe_name).strip(" .")
+    if not safe_name or safe_name in {".", ".."}:
+        raise ValueError("Machine name must contain at least one valid character.")
+    if re.match(r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$", safe_name, re.IGNORECASE):
+        safe_name = "_" + safe_name
+    return safe_name
+
+
+def configure_output_paths(machine_name: str) -> None:
+    global OUTPUT_DIR, EXE_NAME, TSAN_EXE_NAME, CSV_OUTPUT, CHART_OUTPUT
+    global PRIORITY_CSV_OUTPUT, PRIORITY_CHART_OUTPUT
+
+    OUTPUT_DIR = f"output_{sanitize_machine_name(machine_name)}"
+    executable = "concurrent_set_test.exe" if platform.system() == "Windows" else "concurrent_set_test"
+    EXE_NAME = os.path.join(OUTPUT_DIR, executable)
+    TSAN_EXE_NAME = os.path.join(OUTPUT_DIR, "concurrent_set_tsan")
+    CSV_OUTPUT = os.path.join(OUTPUT_DIR, "benchmark_results.csv")
+    CHART_OUTPUT = os.path.join(OUTPUT_DIR, "benchmark_comparison.png")
+    PRIORITY_CSV_OUTPUT = os.path.join(OUTPUT_DIR, "priority_benchmark_results.csv")
+    PRIORITY_CHART_OUTPUT = os.path.join(OUTPUT_DIR, "priority_benchmark_comparison.png")
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
 
 def compile_cpp(output_bin: str, extra_flags: List[str] = None) -> Tuple[bool, str]:
@@ -447,11 +470,31 @@ def plot_priority_benchmarks(records: List[Dict]) -> None:
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Run concurrent set tests and benchmarks.")
+    parser.add_argument("--priority-only", action="store_true", help="Run only priority-list benchmarks.")
+    parser.add_argument("--machine-name", help="Machine name used for the output directory.")
+    args = parser.parse_args()
+
+    machine_name = args.machine_name
+    while True:
+        if not machine_name or not machine_name.strip():
+            machine_name = input("Nhập tên máy để đặt tên thư mục output: ").strip()
+        try:
+            machine_name = sanitize_machine_name(machine_name)
+            break
+        except ValueError as error:
+            if args.machine_name:
+                parser.error(str(error))
+            print(error)
+            machine_name = None
+    configure_output_paths(machine_name)
+    print(f"Output directory: '{OUTPUT_DIR}'")
+
     if not os.path.exists(CPP_FILE) or not os.path.exists(HPP_FILE):
         print(f"Error: Ensure '{CPP_FILE}' and '{HPP_FILE}' are in the current directory.")
         sys.exit(1)
-
-    os.makedirs(OUTPUT_DIR, exist_ok=True)
 
     print_header(f"COMPILING C++ CONCURRENT SET ({CPP_FILE})")
     ok, err = compile_cpp(EXE_NAME)
@@ -462,7 +505,7 @@ def main() -> None:
     if err:
         print(f"Compiler warnings:\n{err}")
 
-    if "--priority-only" in sys.argv[1:]:
+    if args.priority_only:
         records = run_priority_benchmarks()
         plot_priority_benchmarks(records)
         print("\nPriority benchmark done!")
