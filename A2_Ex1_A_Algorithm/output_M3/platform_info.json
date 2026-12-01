@@ -1,0 +1,15 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "processor": "13th Gen Intel(R) Core(TM) i7-13650HX",
+  "logical_cpu_count": 20,
+  "memory_gb": 23.71,
+  "python": "3.13.6",
+  "python_executable": "C:\\Users\\Lenovo\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+  "packages": {
+    "networkx": "3.7",
+    "matplotlib": "3.10.1"
+  }
+}

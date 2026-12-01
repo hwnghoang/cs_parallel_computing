@@ -1,0 +1,47 @@
+{
+  "platform": {
+    "platform": "Windows-11-10.0.26300-SP0",
+    "system": "Windows",
+    "release": "11",
+    "machine": "AMD64",
+    "processor": "13th Gen Intel(R) Core(TM) i7-13650HX",
+    "logical_cpu_count": 20,
+    "memory_gb": 23.71,
+    "python": "3.13.6",
+    "python_executable": "C:\\Users\\Lenovo\\AppData\\Local\\Programs\\Python\\Python313\\python.exe",
+    "packages": {
+      "networkx": "3.7",
+      "matplotlib": "3.10.1"
+    }
+  },
+  "test_output": {
+    "status": "PASS",
+    "tested_module": "astar",
+    "algorithm_checks": 213,
+    "real_network_checks": 20,
+    "random_seed": 20261105,
+    "random_graphs": 30
+  },
+  "benchmark": [
+    {
+      "mode": "scalar",
+      "run_1_s": 2.5872412000317127,
+      "run_2_s": 2.4992633999790996,
+      "run_3_s": 2.461748000001535,
+      "run_4_s": 2.4676763000898063,
+      "run_5_s": 2.513838700018823,
+      "average_s": 2.505953520024195,
+      "minimum_s": 2.461748000001535
+    },
+    {
+      "mode": "vector",
+      "run_1_s": 2.55491969990544,
+      "run_2_s": 2.5904552000574768,
+      "run_3_s": 2.5329142999835312,
+      "run_4_s": 2.508626899914816,
+      "run_5_s": 2.4325955000240356,
+      "average_s": 2.52390231997706,
+      "minimum_s": 2.4325955000240356
+    }
+  ]
+}
