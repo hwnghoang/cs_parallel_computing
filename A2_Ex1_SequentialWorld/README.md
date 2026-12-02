@@ -1,10 +1,5 @@
 # A2 - Sequential A* Algorithm
 
-## Report
-
-See [BAO_CAO_A2_ASTAR.md](./BAO_CAO_A2_ASTAR.md) for the assignment comparison,
-algorithm details, correctness tests, measured results, and limitations.
-
 ## CLI demo
 
 The CLI source is written in full, with explicit functions for argument parsing,
