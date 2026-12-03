@@ -15,7 +15,7 @@ from pathlib import Path
 
 import networkx as nx
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "A2_Ex1_A_Algorithm"))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "A2_Ex1_SequentialWorld"))
 from astar import load_osm  # noqa: E402
 
 
