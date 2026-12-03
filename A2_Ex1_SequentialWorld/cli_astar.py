@@ -215,7 +215,7 @@ def run_scalar(graph, start, finish, guess, opt):
         finish,
         guess,
         weight="length",
-        safe=opt.uncertain,
+        safe=opt.uncertain or opt.dynamic,
         dynamic=opt.dynamic,
     )
 
@@ -255,6 +255,9 @@ def main():
         pos_node = graph.nodes[node]["pos"]
         pos_goal = graph.nodes[goal]["pos"]
         h = distance(pos_node, pos_goal)
+
+        if opt.dynamic:
+            h *= 0.8 + 0.2 * (step % 5) / 4
 
         if opt.uncertain:
             h = h * rand.uniform(0.8, 1.2)

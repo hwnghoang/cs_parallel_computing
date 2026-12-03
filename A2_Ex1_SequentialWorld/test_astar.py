@@ -4,6 +4,10 @@ import math
 import random
 import argparse
 import importlib
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import networkx as nx
 from astar import load_osm, distance
 
@@ -104,7 +108,6 @@ def run(module='astar'):
     else:
         raise AssertionError('Missing node accepted')
     # Real-network correctness against Dijkstra over multiple directions/pairs.
-    from pathlib import Path
     path = Path(__file__).parent/'data/osm_district1.json'
     real_checks = 0
     if path.exists():
@@ -122,6 +125,45 @@ def run(module='astar'):
             if expected is not None:
                 check_route(road,s,t,result,('length',))
             real_checks += 1
+
+    cli_path = Path(__file__).parent/'cli_astar.py'
+    if module == 'astar' and cli_path.exists():
+        coordinates = ['10.7765', '106.6925', '10.7810', '106.7040']
+        with tempfile.TemporaryDirectory() as tmp:
+            temp_path = Path(tmp)
+            results = {}
+            for mode in ('static', 'dynamic'):
+                result_path = temp_path / f'{mode}.json'
+                image_path = temp_path / f'{mode}.png'
+                command = [
+                    sys.executable,
+                    str(cli_path),
+                    *coordinates,
+                    '--mode', 'scalar',
+                    '--json', str(result_path),
+                    '--png', str(image_path),
+                ]
+                if mode == 'dynamic':
+                    command.append('--dynamic')
+                subprocess.run(
+                    command,
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                results[mode] = json.loads(
+                    result_path.read_text(encoding='utf-8')
+                )['result']
+
+        assert math.isclose(
+            results['dynamic']['cost'],
+            results['static']['cost'],
+            rel_tol=1e-12,
+            abs_tol=1e-8,
+        )
+        assert results['dynamic']['expanded'] >= results['static']['expanded']
+        checks += 1
+
     return dict(status='PASS', tested_module=module, algorithm_checks=checks, real_network_checks=real_checks,
                 random_seed=20261105, random_graphs=30)
 

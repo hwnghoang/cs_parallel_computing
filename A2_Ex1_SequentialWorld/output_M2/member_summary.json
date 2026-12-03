@@ -1,0 +1,47 @@
+{
+  "platform": {
+    "platform": "Windows-10-10.0.19045-SP0",
+    "system": "Windows",
+    "release": "10",
+    "machine": "AMD64",
+    "processor": "12th Gen Intel(R) Core(TM) i5-12400",
+    "logical_cpu_count": 12,
+    "memory_gb": 15.68,
+    "python": "3.15.0",
+    "python_executable": "C:\\Users\\Trang.exe\\AppData\\Local\\Python\\pythoncore-3.15-64\\python.exe",
+    "packages": {
+      "networkx": "3.7",
+      "matplotlib": "3.11.2"
+    }
+  },
+  "test_output": {
+    "status": "PASS",
+    "tested_module": "astar",
+    "algorithm_checks": 214,
+    "real_network_checks": 20,
+    "random_seed": 20261105,
+    "random_graphs": 30
+  },
+  "benchmark": [
+    {
+      "mode": "scalar",
+      "run_1_s": 2.82617470016703,
+      "run_2_s": 2.7666732002981007,
+      "run_3_s": 2.77811579965055,
+      "run_4_s": 2.8130254996940494,
+      "run_5_s": 2.692937199957669,
+      "average_s": 2.77538527995348,
+      "minimum_s": 2.692937199957669
+    },
+    {
+      "mode": "vector",
+      "run_1_s": 2.813099500257522,
+      "run_2_s": 2.7807843000628054,
+      "run_3_s": 2.95801950013265,
+      "run_4_s": 2.7625397997908294,
+      "run_5_s": 3.0842558997683227,
+      "average_s": 2.879739800002426,
+      "minimum_s": 2.7625397997908294
+    }
+  ]
+}

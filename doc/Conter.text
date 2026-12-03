@@ -1,0 +1,277 @@
+\section{Concurrent Counters}\subsection{Why a counter needs synchronization}\textbf{Problem:} there is a variable \texttt{v = 0} and \texttt{p} threads incrementing it, for a total of \texttt{N} times. The correct answer is \texttt{v == N}.If each thread merely writes \texttt{v++}, it is incorrect. \texttt{v++} looks like a single instruction, but the machine performs three steps: read \texttt{v} $\rightarrow$ add 1 $\rightarrow$ write back. Two threads can interleave during these three steps:\begin{verbatim}
+v = 5
+Thread A: reads 5
+Thread B: reads 5        <- B reads while A hasn't written yet
+Thread A: writes 6
+Thread B: writes 6       <- overwrites A's result
+\end{verbatim}$\rightarrow$ There are 2 increments, but the variable's value only increases by 1 unit, leading to a lost update phenomenon. Such concurrent access in C++ can cause a data race, causing the program to behave incorrectly. Therefore, it is necessary to find ways to resolve this interleaving, measure the cost of each method, and determine their load capacities.\subsection{Introduction to contention resolution algorithms}\subsubsection{Mutex}
+\begin{verbatim}
+// Mutex lock
+struct counter_mutex
+{
+std::mutex lock;
+long v = 0;long increment() 
+{
+    // Acquire mutex lock to protect the critical section
+    // std::lock_guard automatically manages the locking and unlocking of the mutex (different from unique_lock)
+    std::lock_guard<std::mutex> guard(lock);
+    
+    // Save the current value before v is incremented
+    long old_value = v;
+    v = v + 1;
+    
+    // Return the value before the increment
+    return old_value;
+}
+
+long get() 
+{
+    // Called after all threads (workers) have finished (join command)
+    return v;
+}
+};
+\end{verbatim}This method uses a lock to ensure that at any given time, only one thread is allowed to perform the read--add--write sequence. \texttt{std::lock_guard} manages the unlocking upon exiting the function, avoiding the error of forgetting to unlock. However, the drawback is that every time a thread wants to access data, it must request the lock and wait for its turn, automatically releasing the lock after updating. If there are too many threads accessing it, they will spend a lot of time waiting for the current thread to finish.\subsubsection{Compare-and-swap (CAS)}
+\begin{verbatim}
+struct counter_compare_and_swap
+{
+std::atomic v{0};long increment() 
+{
+    // Step 1: Read the current value of v and store it in a local variable
+    long old_value = v.load(std::memory_order_relaxed);
+    
+    // Flag marking the success or failure status of the update
+    bool success = false;
+    
+    // Step 2: Retry loop until the update is successful
+    while (success == false) 
+    {
+        // Calculate the new value based on the old value just read
+        long new_value = old_value + 1;
+        
+        // compare_exchange_strong performs an atomic compare-and-swap operation:
+        // 1. Compare the current value of 'v' with 'old_value'.
+        // 2. If v == old_value (has not been modified by another thread): 
+        //    - Assign v = new_value.
+        //    - Return true (update successful).
+        // 3. If v != old_value (overwritten by another thread):
+        //    - Do nothing to v.
+        //    - Automatically update 'old_value' with the latest value of 'v'.
+        //    - Return false (update failed, the loop will retry).
+        success = v.compare_exchange_strong(old_value, new_value, std::memory_order_relaxed);
+    }
+    
+    // Return the old value right before the moment this thread successfully updated it
+    return old_value;
+}
+
+long get() 
+{
+    // Return the current value of v
+    return v.load(std::memory_order_relaxed);
+}
+};
+\end{verbatim}CAS utilizes the hardware's atomic \texttt{compare_exchange_strong} instruction, with the logic: "If the current value of \texttt{v} is still equal to \texttt{old_value}, write \texttt{new_value}; if it has been modified by another thread, update \texttt{old_value} to the actual value and retry." This approach does not require a mutex, but when too many threads contend for updates, only one thread succeeds per iteration, and the remaining threads must continuously retry multiple times.\subsubsection{CAS with exponential backoff}
+\begin{verbatim}
+struct counter_compare_and_swap_backoff
+{
+std::atomic v{0};long increment()
+{
+    long old_value = v.load(std::memory_order_relaxed);
+    unsigned int delay = 1;
+    bool success = false;
+
+    while (success == false) 
+    {
+        long new_value = old_value + 1;
+        success = v.compare_exchange_strong(old_value, new_value, std::memory_order_relaxed);
+        
+        if (success == false)
+        {
+            // Exponential backoff: Empty loop to delay the thread
+            for (volatile unsigned int i = 0; i < delay; i = i + 1) 
+            {
+                // Do nothing
+            }
+            
+            // Maximum delay time limit
+            if (delay < 1024) 
+            {
+                delay = delay * 2;
+            }
+        }
+    }
+    
+    return old_value;
+}
+
+long get() 
+{
+    return v.load(std::memory_order_relaxed);
+}
+};
+\end{verbatim}Similar to CAS, with one addition: upon failure, wait a little before retrying, and for each subsequent failure, wait twice as long (1, 2, 4, ..., up to a maximum of 1024 iterations). The idea is that if all failing threads immediately rush to retry and collide again, spacing them out gives each retry a higher chance of success.Writing to \texttt{v} is still completely handled by CAS, so the computation is identical to the standard CAS version; the backoff merely alters \textit{when} to retry.\subsubsection{Fetch-and-add (FAA)}
+\begin{verbatim}
+struct counter_fetch_and_add
+{
+std::atomic v{0};long increment() 
+{
+    // fetch_add performs the addition and returns the value before the addition
+    long old_value = v.fetch_add(1, std::memory_order_relaxed);
+    return old_value;
+}
+
+long get() 
+{
+    return v.load(std::memory_order_relaxed);
+}
+};
+\end{verbatim}The \texttt{fetch_add} instruction requires the hardware to perform all 3 steps (read - add - write) in a single atomic operation. This instruction never fails, so the code absolutely does not need a retry loop like CAS. However, because all threads are still writing to the same memory location, the cache line containing \texttt{v} must still be transferred back and forth between CPU cores, creating an unavoidable physical bottleneck.\subsubsection{Why use \texttt{memory_order_relaxed}}\texttt{relaxed} still ensures that each operation on \texttt{v} is atomic. It simply does not enforce an ordering between \texttt{v} and other variables. In this problem, this is sufficient because:
+\begin{itemize}
+\item the counter is only used for counting, not for signaling to other threads that certain data is ready;
+\item the final value is only read after all threads have called \texttt{join()}, and \texttt{join()} already ensures that the main thread sees everything the other threads have written.
+\end{itemize}
+If the counter were used to synchronize other data, \texttt{acquire} / \texttt{release} would have to be used.\subsection{Correctness checking}\subsubsection{Only comparing the final total is not enough}The simplest way to check is to compare \texttt{v == N} after execution. However, a broken counter might give two threads the same ticket (e.g., 7) while the final total remains correct. Therefore, the \texttt{check()} function also verifies all tickets:
+\begin{itemize}
+\item Each thread records every ticket it receives;
+\item After each run finishes, all tickets must fall within the range \texttt{[0, N)}, no ticket can be received by two threads, and within the same thread, the tickets must strictly increase;
+\item The final total must equal \texttt{N}.
+\end{itemize}With \texttt{N} tickets, each ticket falls within an interval containing exactly \texttt{N} values, and no ticket is duplicated. Thus, every number from 0 to \texttt{N - 1} must appear exactly once. Tickets within a thread do not need to be consecutive (for example, 3, 7, 12), because other threads can interleave; they only need to be in increasing order.Each counter is tested with 1, 2, 4 threads and the maximum number of threads on the machine, with \texttt{N} being 3, 1003, and 200000:
+\begin{itemize}
+\item \texttt{N = 3}: less work than the number of threads, so some threads are not assigned any increments,
+\item \texttt{N = 1003}: not evenly divisible by the number of threads, to test remainder division,
+\item \texttt{N = 200000}: large enough for genuine contention to occur.
+\end{itemize}A total of 4 counters $\times$ 4 thread levels $\times$ 3 values of \texttt{N} = 48 tests per machine.\subsubsection{Testing the test suite itself}If \texttt{check()} is faulty and always returns "PASS", then the PASS result is meaningless. To eliminate this possibility, the team wrote \texttt{counter_racy}, an intentionally incorrect counter:\begin{verbatim}
+struct counter_racy
+{
+// Shared total counter variable for all threads, declared as atomic
+std::atomic v{0};// Increment function containing an intentional Race Condition error
+long increment()
+{
+    // Read the current value of v and store it in old_value.
+    long old_value = v.load(std::memory_order_relaxed);
+
+    // Write the value (old_value + 1) back to v.
+    // store() command: atomic write.
+    // Separating the read and write operations into 2 distinct instructions
+    // leads to lost updates when another thread overwrites it
+    v.store(old_value + 1, std::memory_order_relaxed);
+
+    return old_value;
+}
+
+long get() 
+{
+    return v.load(std::memory_order_relaxed); 
+}
+};
+\end{verbatim}It is run through the exact same \texttt{check()} function with the maximum number of threads, and the expected result is FAIL. If \texttt{check()} fails to catch it, the test mode reports an error and \texttt{run.py} stops, preventing any measurement.\subsubsection{Thread cleanup on error}The threads are created beforehand and wait together at a "starting gate" (\texttt{worker_group}). If the creation of the k-th thread fails midway, the previously created k-1 threads must be notified to abort and \texttt{join()}; otherwise, C++ will call \texttt{std::terminate()} and the program will crash immediately. The \texttt{test_worker_failure} mode simulates an error when creating the 3rd thread to verify this cleanup path.\subsubsection{Test results}\begin{tabularx}{\textwidth}{ |X|X|X|X| }
+\hline
+& \textbf{Machine 1} & \textbf{Machine 2} & \textbf{Machine 3} \
+\hline
+48 tests for 4 counters & 48/48 PASS & 48/48 PASS & 48/48 PASS \
+\hline
+counter_racy caught & Yes & Yes & Yes \
+\hline
+Thread cleanup on error & PASS & PASS & PASS \
+\hline
+\end{tabularx}\subsection{Measurement methodology}\subsubsection{Experimental design}
+\begin{itemize}
+\item \textbf{Strong scaling:} keeping the total workload constant (\texttt{N = 500,000} increments) and increasing the number of threads. Each thread receives \texttt{N/p} iterations; the remainder is distributed among the initial threads.
+\item \textbf{Number of threads:} 1, 2, 4, 8, and the maximum number of threads on the machine.
+\item \textbf{Contention level:} after each increment, the thread performs an additional \texttt{work} steps of private computation (a simple random number generation, not touching shared data). The larger \texttt{work} is, the more spaced out the increments become, leading to less contention:
+\end{itemize}\begin{tabularx}{\textwidth}{ |c|X| }
+\hline
+\textbf{work} & \textbf{Meaning} \
+\hline
+0 & Threads only continuously increment: highest contention \
+\hline
+128 & Medium contention \
+\hline
+4096 & Almost entirely private work: very low contention \
+\hline
+\end{tabularx}\begin{itemize}
+\item \textbf{Repetition:} each configuration is measured 5 times, each as a separate process, reporting the median. The team uses the median because it is not skewed by an anomalous run; the error bars on the chart represent the min-max of the 5 runs.
+\item \textbf{Metrics:} \texttt{speedup} compared to that same counter running on 1 thread, and \texttt{efficiency}.
+\end{itemize}\subsubsection{Two details to ensure correct measurement}\textbf{Start the timer after creating the threads.} Creating 20 threads takes about 1 to 2 ms, and this overhead scales with the number of threads---the exact axis the experiment is investigating. If the timer is started before thread creation, the scalability curve would be negatively skewed for a reason unrelated to the counters. Therefore, the threads are created beforehand, wait at the gate, and the clock only starts when the gate opens and stops when all threads have finished.\textbf{The private work must be absolutely identical for all counters.} The \texttt{private_work} function is marked with \texttt{__attribute__((noinline))}. In a previous test run, the compiler inlined this function into each counter version differently. The result was that with 1 thread---where CAS never fails, so backoff never runs---\texttt{cas_backoff} was still 66% slower than \texttt{cas}. This absurdity was a sign of a flawed measurement, not algorithmic differences. With \texttt{noinline}, all counters call the exact same machine code, and the 1-thread execution times for all four counters become nearly identical.\subsubsection{Three machines}\begin{tabularx}{\textwidth}{ |l|X|X|X| }
+\hline
+& \textbf{Machine 1} & \textbf{Machine 2} & \textbf{Machine 3} \
+\hline
+CPU & Intel64 Family 6 Model 151 Stepping 5 & Intel64 Family 6 Model 141 Stepping 1 & Intel64 Family 6 Model 183 Stepping 1, GenuineIntel \
+\hline
+Logical threads & 12 & 12 & 20 \
+\hline
+OS & Windows 10 & Windows 10 & Windows 11 (10.0.26300-SP0) \
+\hline
+Compiler & g++ 16.2.0 (MSYS2) & g++ 16.2.0 (MSYS2) & g++ (Rev4, Built by MSYS2 project) 16.2.0 \
+\hline
+\end{tabularx}\subsection{Results}\subsubsection{work = 0 (Highest contention)}
+\begin{tabularx}{\textwidth}{ |l|X|X|X|X|X|X| }
+\hline
+\textbf{Counter} & \textbf{Machine 1 (ms)} & \textbf{S} & \textbf{Machine 2 (ms)} & \textbf{S} & \textbf{Machine 3 (ms)} & \textbf{S} \
+\hline
+mutex & 28.058 & 0.243 & 62.249 & 0.214 & 44.746 & 0.257 \
+\hline
+cas & 30.979 & 0.143 & 38.956 & 0.317 & 19.508 & 0.387 \
+\hline
+cas_backoff & 10.384 & 0.425 & 14.442 & 0.460 & 33.261 & 0.237 \
+\hline
+faa & 8.611 & 0.465 & 11.218 & 0.566 & 10.758 & 0.647 \
+\hline
+\end{tabularx}\subsubsection{work = 128 (Medium contention)}
+\begin{tabularx}{\textwidth}{ |l|X|X|X|X|X|X| }
+\hline
+\textbf{Counter} & \textbf{Machine 1 (ms)} & \textbf{S} & \textbf{Machine 2 (ms)} & \textbf{S} & \textbf{Machine 3 (ms)} & \textbf{S} \
+\hline
+mutex & 95.461 & 0.524 & 208.526 & 0.783 & 175.515 & 0.485 \
+\hline
+cas & 31.598 & 1.454 & 53.923 & 2.903 & 20.565 & 3.984 \
+\hline
+cas_backoff & 39.394 & 1.182 & 81.746 & 1.932 & 48.755 & 1.671 \
+\hline
+faa & 13.571 & 3.390 & 28.992 & 5.205 & 14.321 & 5.802 \
+\hline
+\end{tabularx}\subsubsection{work = 4096 (Very low contention)}
+\begin{tabularx}{\textwidth}{ |l|X|X|X|X|X|X| }
+\hline
+\textbf{Counter} & \textbf{Machine 1 (ms)} & \textbf{S} & \textbf{Machine 2 (ms)} & \textbf{S} & \textbf{Machine 3 (ms)} & \textbf{S} \
+\hline
+mutex & 186.941 & 10.352 & 675.493 & 8.653 & 290.155 & 12.878 \
+\hline
+cas & 195.324 & 10.208 & 680.495 & 9.307 & 316.863 & 9.693 \
+\hline
+cas_backoff & 208.282 & 9.358 & 652.849 & 8.664 & 282.976 & 13.269 \
+\hline
+faa & 205.845 & 9.324 & 639.057 & 8.971 & 283.306 & 12.897 \
+\hline
+\end{tabularx}\subsection{Explanation of results}\subsubsection{When contention is high, adding threads only slows it down}
+At \texttt{work = 0}, all four counters on all three machines have \texttt{S < 1}: running 12 threads is slower than running 1 thread. When the entire workload is incrementing a shared variable, there is fundamentally nothing to be done in parallel: at any given time, only one core writes to \texttt{v}. Adding threads only adds cache line bouncing between cores and increases the number of failed retries. This is the correct outcome of the experiment, not a measurement error. The fetch-and-add method is the fastest or nearly the fastest on all three machines because it has no retry loop.\subsubsection{Backoff is helpful when contention is high, harmful when contention is medium}
+\textbf{At \texttt{work = 0} (highest contention):}
+\begin{itemize}
+\item \textbf{Machine 1 (12 threads):} \texttt{cas} = 30.979 ms, \texttt{cas_backoff} = 10.384 ms $\rightarrow$ backoff is $\sim$3.0 times faster.
+\item \textbf{Machine 2 (12 threads):} \texttt{cas} = 38.956 ms, \texttt{cas_backoff} = 14.442 ms $\rightarrow$ backoff is $\sim$2.7 times faster.
+\item \textbf{Machine 3 (20 threads):} \texttt{cas} = 19.508 ms, \texttt{cas_backoff} = 33.261 ms $\rightarrow$ backoff is \textbf{slower} by $\sim$1.7 times (not "nearly equal"). At 2 threads, backoff is still faster (10.280 vs 13.673 ms), but at 4 threads it is already slower (17.837 vs 17.472 ms).
+\end{itemize}Reason: when all threads are only contending to increment \texttt{v}, CAS often fails continuously; backoff spaces the threads out, so the number of failures drops significantly--- \textbf{but only when the number of threads is moderate}. When the number of threads is large (Machine 3, 20 threads), the waiting cost of backoff outweighs its benefits.\textbf{At \texttt{work = 128} (medium contention):}
+\begin{itemize}
+\item \textbf{Machine 1:} \texttt{cas} = 31.598 ms, \texttt{cas_backoff} = 39.394 ms $\rightarrow$ backoff is slower by $\sim$1.25 times.
+\item \textbf{Machine 2:} \texttt{cas} = 53.923 ms, \texttt{cas_backoff} = 81.746 ms $\rightarrow$ backoff is slower by $\sim$1.52 times.
+\item \textbf{Machine 3:} \texttt{cas} = 20.565 ms, \texttt{cas_backoff} = 48.755 ms $\rightarrow$ backoff is slower by $\sim$2.37 times.
+\end{itemize}At this point, the increments are already spaced out due to the private work, so CAS rarely fails. Once it does fail, backoff forces the thread to wait longer---that waiting time is greater than the benefit it brings.\textbf{Conclusion:} Backoff is a trade-off, not a free improvement. It is beneficial when contention is high \textbf{and} the number of threads is moderate (Machines 1/2 with 12 threads; Machine 3 at 2 threads), but it is harmful even at \texttt{work=0} when the number of threads is large (Machine 3, 20 threads) and explicitly harmful when contention drops to medium (\texttt{work=128}, all 3 machines). The results \textbf{do not repeat identically across all three machines}, indicating this property depends on the contention level \textbf{and} the number of threads, not just the algorithm itself.\subsubsection{Mutex: costly even without contention}
+\subsubsection{When contention is low, the synchronization method no longer matters}
+\textbf{At \texttt{work = 4096}}, on each machine, all four counters are \textbf{close together} (not perfectly overlapping, but the spread is small compared to \texttt{work=0}):
+\begin{itemize}
+\item \textbf{Machine 1 (12 threads):} mutex 186.941, cas 195.324, cas_backoff 208.282, faa 205.845 ms $\rightarrow$ spread $\sim$21 ms ($\sim$11%).
+\item \textbf{Machine 2 (12 threads):} mutex 675.493, cas 680.495, cas_backoff 652.849, faa 639.057 ms $\rightarrow$ spread $\sim$41 ms ($\sim$6%).
+\item \textbf{Machine 3 (20 threads):} mutex 290.155, cas 316.863, cas_backoff 282.976, faa 283.306 ms $\rightarrow$ spread $\sim$34 ms ($\sim$12%).
+\end{itemize}Speedup at \texttt{work=4096} (max threads): Machine 1 \textbf{9.32--10.35}, Machine 2 \textbf{8.65--9.31}, Machine 3 \textbf{9.69--13.27}. When most of the time is spent on private work not touching shared data, the synchronization overhead is "drowned out," and choosing mutex or FAA no longer creates a significant difference.\textbf{Efficiency (efficiency = speedup / number of threads) differs among machines:}
+\begin{itemize}
+\item \textbf{Machine 1:} 77.7% -- 86.3%
+\item \textbf{Machine 2:} 72.1% -- 77.6%
+\item \textbf{Machine 3:} 48.5% -- 66.3%
+\end{itemize}\textbf{Absolute time} (median, ms) at \texttt{work=4096}: \textbf{Machine 1 is fastest ($\sim$199 ms average)}, Machine 3 is in the middle ($\sim$293 ms), Machine 2 is slowest ($\sim$662 ms). Machine 3 is not the "best".The reason for Machine 3's low efficiency: the 20 logical threads of the 12th gen CPU (Alder Lake, 8P+4E) \textbf{are not 20 identical cores}---8 threads are hyper-threading sharing physical cores, and 4 threads run on slower E-cores than P-cores. Dividing the speedup by 20 naturally results in a low number. Therefore, \textbf{one cannot compare efficiency across machines with different CPU architectures and conclude which machine is "more efficient"}---efficiency depends on the number of logical threads and does not reflect the quality of synchronization. (Machine 3's CPU model is "Intel64 Family 6 Model 183"---Alder Lake; assuming it is an i7-12700 is reasonable but unconfirmed from the data.)\subsubsection{General Conclusions}
+\begin{itemize}
+\item All four counters are correct on all three machines; the test suite is robust enough to catch an intentionally flawed counter.
+\item No counter scales well when contention is high. The limitation lies in the fact that all threads write to a single memory location. Changing the mechanism (mutex $\rightarrow$ CAS $\rightarrow$ FAA) only speeds it up by a constant factor, it does not remove this limitation.
+\item FAA is the best choice among the four methods when contention exists: it is the fastest or nearly the fastest on all machines.
+\item Backoff is only beneficial when contention is very high and the number of threads is moderate; it is harmful when the number of threads is large (Machine 3, 20 threads) or when contention drops to medium (\texttt{work=128}, all 3 machines).
+\item When contention is low, all four methods perform similarly; in that case, the simplest, most readable method should be chosen.
+\end{itemize}
