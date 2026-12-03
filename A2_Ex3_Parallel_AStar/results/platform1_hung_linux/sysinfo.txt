@@ -1,0 +1,14 @@
+name: platform1_hung_linux
+date: Thu Dec  3 23:01:07 UTC 2026
+uname: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+CPU(s):                                  16
+Model name:                              13th Gen Intel(R) Core(TM) i5-13400F
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+Hypervisor vendor:                       Microsoft
+L1d cache:                               384 KiB (8 instances)
+L1i cache:                               256 KiB (8 instances)
+L2 cache:                                10 MiB (8 instances)
+L3 cache:                                20 MiB (1 instance)
+Vulnerability L1tf:                      Not affected
+compiler: g++ (GCC) 15.3.0
