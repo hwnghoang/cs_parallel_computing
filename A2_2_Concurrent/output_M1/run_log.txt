@@ -1,0 +1,81 @@
+  COMPILING C++ CONCURRENT SET (concurrent_set-v2.cpp)
+==================================================================================
+[OK] Compiled 'output_hung_linux/concurrent_set_test' cleanly (C++17, -O2, -pthread).
+
+==================================================================================
+  CORRECTNESS EVALUATION: COARSE-GRAINED LOCKING
+==================================================================================
+[PASS] 1. Sequential Functional Correctness
+       -> add/remove/contains & edge cases OK (final_size=1)
+[PASS] 2. Disjoint Key-Space Exactness (8 threads)
+       -> 8 threads x 5,000 ops | ret_match=True, state_match=True (size 781/781)
+[PASS] 3. Element Count Conservation (High Contention)
+       -> expected=23, actual=23 (+adds=13978, -rems=13980)
+[PASS] 4. Structural Invariant (Strictly Sorted & Unique)
+       -> strictly_sorted=True, contains_consistent=True
+[PASS] 5. Deadlock/Livelock Freedom (16 threads, 10 keys)
+       -> 16 threads on 10 keys completed in 20.4 ms (No deadlock)
+
+==================================================================================
+  CORRECTNESS EVALUATION: OPTIMISTIC SYNCHRONIZATION
+==================================================================================
+[PASS] 1. Sequential Functional Correctness
+       -> add/remove/contains & edge cases OK (final_size=1)
+[PASS] 2. Disjoint Key-Space Exactness (8 threads)
+       -> 8 threads x 5,000 ops | ret_match=True, state_match=True (size 781/781)
+[PASS] 3. Element Count Conservation (High Contention)
+       -> expected=28, actual=28 (+adds=13994, -rems=13991)
+[PASS] 4. Structural Invariant (Strictly Sorted & Unique)
+       -> strictly_sorted=True, contains_consistent=True
+[PASS] 5. Deadlock/Livelock Freedom (16 threads, 10 keys)
+       -> 16 threads on 10 keys completed in 23.3 ms (No deadlock)
+
+==================================================================================
+  FINAL CORRECTNESS SUMMARY
+==================================================================================
+  Coarse-Grained Locking        : 5/5 criteria passed (100.0%) -> ALL PASSED
+  Optimistic Synchronization    : 5/5 criteria passed (100.0%) -> ALL PASSED
+
+==================================================================================
+  PERFORMANCE BENCHMARK (key_range=100000, duration=350ms x 3 trials)
+==================================================================================
+Workload                   | Threads |   Coarse (ops/s) | Optimistic (ops/s) | Opt/Coarse
+--------------------------------------------------------------------------------------
+Read-Heavy (80%R / 20%W)   |       1 |           26,801 |             10,371 |      0.39x
+Read-Heavy (80%R / 20%W)   |       2 |           19,221 |             20,794 |      1.08x
+Read-Heavy (80%R / 20%W)   |       4 |           21,088 |             39,494 |      1.87x
+Read-Heavy (80%R / 20%W)   |       8 |           22,422 |             80,059 |      3.57x
+Read-Heavy (80%R / 20%W)   |      12 |           22,114 |            105,296 |      4.76x
+Balanced (50%R / 50%W)     |       1 |           28,542 |             10,763 |      0.38x
+Balanced (50%R / 50%W)     |       2 |           20,636 |             20,376 |      0.99x
+Balanced (50%R / 50%W)     |       4 |           20,353 |             39,053 |      1.92x
+Balanced (50%R / 50%W)     |       8 |           20,342 |             72,379 |      3.56x
+Balanced (50%R / 50%W)     |      12 |           21,487 |             88,921 |      4.14x
+Write-Heavy (10%R / 90%W)  |       1 |           26,623 |              9,811 |      0.37x
+Write-Heavy (10%R / 90%W)  |       2 |           20,418 |             18,708 |      0.92x
+Write-Heavy (10%R / 90%W)  |       4 |           20,043 |             27,315 |      1.36x
+Write-Heavy (10%R / 90%W)  |       8 |           18,313 |             63,609 |      3.47x
+Write-Heavy (10%R / 90%W)  |      12 |           20,311 |             80,443 |      3.96x
+
+[OK] Saved raw benchmark data to 'output_hung_linux/benchmark_results.csv'.
+[OK] Saved comparison chart to 'output_hung_linux/benchmark_comparison.png'.
+
+==================================================================================
+  PRIORITY OPEN-LIST BENCHMARK (initial_size=1000, duration=1000ms x 3 trials)
+==================================================================================
+Variant      | Threads |   Throughput (ops/s) |      Std dev
+--------------------------------------------------------------
+coarse       |       1 |           28,210,967 |      682,557
+coarse       |       2 |            5,248,310 |      301,657
+coarse       |       4 |            5,017,630 |       93,169
+coarse       |       8 |            4,053,183 |       51,896
+coarse       |      12 |            3,017,323 |        3,627
+optimistic   |       1 |            9,870,027 |      338,103
+optimistic   |       2 |            7,039,267 |      258,456
+optimistic   |       4 |            4,858,600 |       71,769
+optimistic   |       8 |            3,236,227 |        8,185
+optimistic   |      12 |            2,357,107 |       72,909
+[OK] Saved priority benchmark data to 'output_hung_linux/priority_benchmark_results.csv'.
+[OK] Saved priority benchmark chart to 'output_hung_linux/priority_benchmark_comparison.png'.
+
+Done!
