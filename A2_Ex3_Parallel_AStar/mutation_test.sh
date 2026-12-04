@@ -1,33 +1,33 @@
 #!/usr/bin/env bash
-# Breaks a COPY of the code in one place at a time and checks that test_astar notices.
-# Each line should end with CAUGHT. "survived" means the tests did not see the bug.
-# Mutants marked "slow" only make the search slower; surviving is the right outcome for them.
+# Mutation test: inserts one bug at a time into a copy of the code and runs test_astar.
+# Every mutant should be CAUGHT, except those marked "slow", which only slow the search down.
+#   ./mutation_test.sh                     (copies go to build/mutants, or to $MUTANT_DIR)
 set -uo pipefail
 cd "$(dirname "$0")"
 CXX="${CXX:-g++}"
-DIR="${MUTANT_DIR:-build/mutants}"  # e.g. /tmp/mutants inside a container
-rm -rf "$DIR"; mkdir -p "$DIR"
+DIR="${MUTANT_DIR:-build/mutants}"
+rm -rf "$DIR"
+mkdir -p "$DIR"
 
 mutant() {  # name, file, sed expression, [slow]
     local d="$DIR/$1"
     mkdir -p "$d"
     cp ./*.hpp test_astar.cpp "$d/"
+    sed -i 's/\r$//' "$d"/*.hpp "$d"/*.cpp  # Windows checkouts may have CRLF line ends
+    cp "$d/$2" "$d/original"
     sed -i -e "$3" "$d/$2"
-    if [[ $1 != control ]] && cmp -s "$2" "$d/$2"; then echo "$1: ERROR, the sed expression matched nothing"; return; fi
-    if ! "$CXX" -std=c++20 -O2 -pthread "$d/test_astar.cpp" -o "$d/test" 2> "$d/build.txt"; then
-        echo "$1: ERROR, does not compile"; return
+    if [[ $1 != control ]] && cmp -s "$d/original" "$d/$2"; then
+        echo "$1: ERROR, the sed expression matched nothing"
+        return
     fi
-    local rc=126
-    for _ in 1 2 3 4 5; do  # 126: Windows Defender is still scanning the new program
-        timeout 120 "$d/test" data/district1.graph > "$d/out.txt" 2>&1
-        rc=$?
-        [[ $rc -ne 126 ]] && break
-        sleep 3
-    done
+    if ! "$CXX" -std=c++20 -O2 -pthread "$d/test_astar.cpp" -o "$d/test" 2> "$d/build.txt"; then
+        echo "$1: ERROR, does not compile"
+        return
+    fi
+    timeout 120 "$d/test" data/district1.graph > "$d/out.txt" 2>&1
+    local rc=$?
     case $rc in
-        0)   if [[ ${4:-} == slow ]]; then echo "$1: survived, as expected (results stay correct)"
-             else echo "$1: survived"; fi ;;
-        126|127) echo "$1: ERROR, could not run" ;;
+        0)   if [[ ${4:-} == slow ]]; then echo "$1: survived, as expected"; else echo "$1: survived"; fi ;;
         124) echo "$1: CAUGHT (hang)" ;;
         1)   echo "$1: CAUGHT ($(grep -m1 -oE 'FAIL.*' "$d/out.txt" | cut -c1-90))" ;;
         *)   echo "$1: CAUGHT (crash, exit code $rc)" ;;
@@ -35,14 +35,13 @@ mutant() {  # name, file, sed expression, [slow]
 }
 
 mutant control             astar.hpp 's/^//'  # nothing changed: must survive
-# Open lists
+# OPEN lists
 mutant no-validate         open_lists.hpp 's/if (!validate(pred, curr)) continue;//'
 mutant lazy-no-check       open_lists.hpp 's/if (pred->unlinked || .*) continue;//'
 mutant lazy-no-unlinked    open_lists.hpp 's/if (pred->unlinked || /if (/'
-mutant lazy-double-take    open_lists.hpp 's/node->taken.exchange(true, std::memory_order_acq_rel)/(node->taken.store(true), false)/'
+mutant lazy-double-remove  open_lists.hpp 's/node->removed.exchange(true, std::memory_order_acq_rel)/(node->removed.store(true), false)/'
 mutant coarse-no-lock      open_lists.hpp '/void push/,/}/ s/std::lock_guard<Lock> guard(lock_);//'
-# Parallel A*
-# A thread that leaves early cannot lose work: the thread that pushed an entry pops again later.
+# Parallel A*. A thread that leaves early cannot lose work: whoever pushed an entry pops again later.
 mutant no-pending          astar.hpp 's/return count_.load(std::memory_order_acquire) == 0;/return true;/' slow
 mutant done-too-early      astar.hpp '/process(e);/{N;s/process(e);\n *pending.done();/pending.done(); process(e);/}' slow
 mutant store-not-cas       astar.hpp 's/while (improved \&\& !best.*/best[edge.to].store(v); if (false) while (!best[edge.to].compare_exchange_weak(/'

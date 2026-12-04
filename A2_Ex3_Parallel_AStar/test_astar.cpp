@@ -74,7 +74,10 @@ static std::set<Point> brute_front(const Graph& g, int source, int target) {
 static Graph random_graph(Rng& rng, int n, int m) {
     Graph g;
     std::uniform_real_distribution<double> offset(0, 0.02), stretch(1, 2);
-    for (int i = 0; i < n; i++) g.add_node(10.76 + offset(rng), 106.69 + offset(rng));
+    for (int i = 0; i < n; i++) {
+        g.lat.push_back(10.76 + offset(rng));
+        g.lon.push_back(106.69 + offset(rng));
+    }
     g.max_speed = 20;
     for (int i = 0; i < m; i++) {
         int u = randint(rng, 0, n - 1), v = randint(rng, 0, n - 1);

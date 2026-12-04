@@ -1,0 +1,9 @@
+PASS open lists: order
+PASS open lists: every entry popped exactly once
+PASS scalar A*: random graphs against Bellman-Ford
+     first-goal stop with uncertain h: 26 of 570 routes not optimal (expected, not a failure)
+PASS scalar A*: first-goal stop returns valid paths
+PASS vector A*: random graphs against brute force
+PASS scalar A*: data/district1.graph (2833 nodes) against Bellman-Ford
+PASS scalar A*: data/hcmc.graph (296145 nodes) against Bellman-Ford
+ALL PASS, 3580320 checks

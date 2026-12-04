@@ -1,0 +1,12 @@
+name: platform2_tnlin_windows
+date: Fri Dec  4 18:28:23 SEAST 2026
+uname: MSYS_NT-10.0-19045 3.6.10-c770e1b9.x86_64 x86_64
+
+
+Name                      : 11th Gen Intel(R) Core(TM) i5-11400H @ 2.70GHz
+NumberOfCores             : 6
+NumberOfLogicalProcessors : 12
+
+
+
+compiler: g++.exe (Rev6, Built by MSYS2 project) 16.2.0

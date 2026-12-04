@@ -185,7 +185,7 @@ h=(h_{length},h_{time}).
 The speed 13.4~m/s is a fixed reference value in the program, not a proven lower bound for every edge. Therefore, the vector heuristic affects only expansion order. The final front is determined by dominance over actual route-cost vectors.
 
 \subsection{Running the Program}
-Run these commands from the \texttt{A2\_Ex1\_A\_Algorithm} directory:
+Run these commands from the \texttt{A2\_Ex1\_SequentialWorld} directory:
 \begin{lstlisting}[language=bash]
 python cli_astar.py 10.7765 106.6925 10.7810 106.7040 --mode scalar
 python cli_astar.py 10.7765 106.6925 10.7810 106.7040 --mode vector
@@ -350,11 +350,11 @@ Three systems were used for the experiments. The assignment requires at least as
 \toprule
 \textbf{Specification} & \textbf{Machine 1} & \textbf{Machine 2} & \textbf{Machine 3} \\
 \midrow
-Operating system & Windows 10 (19045) & Windows 10 (19045) & Windows 11 (26300) \\
-Processor & Intel i5-11400H & Intel i5-12400 & Intel i7-13650HX \\
-Logical processors & 12 & 12 & 20 \\
-Memory & 15.78~GB & 15.68~GB & 23.71~GB \\
-Python & 3.12.3 & 3.15.0 & 3.13.6 \\
+Operating system & Windows 11 (26300) & Windows 10 (19045) & Windows 11 (26300) \\
+Processor & Intel i5-13400F & Intel i5-12400 & Intel i7-13650HX \\
+Logical processors & 16 & 12 & 20 \\
+Memory & 63.83~GB & 15.68~GB & 23.71~GB \\
+Python & 3.15.0 & 3.15.0 & 3.13.6 \\
 Packages & NX 3.7, MPL 3.11.2 & NX 3.7, MPL 3.11.2 & NX 3.7, MPL 3.10.1 \\
 \bottomrule
 \end{tabularx}
@@ -369,7 +369,7 @@ Benchmark results are arithmetic means of five runs on the same OSM data and sou
 \toprule
 \textbf{Platform} & \textbf{Scalar A* average (s)} & \textbf{Vector A* average (s)} \\
 \midrow
-Machine 1 & 3.582231 & 3.587423 \\
+Machine 1 & 2.496681 & 2.548976 \\
 Machine 2 & 2.775385 & 2.879740 \\
 Machine 3 & 2.505954 & 2.523902 \\
 \bottomrule
