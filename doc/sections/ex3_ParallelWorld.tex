@@ -117,15 +117,15 @@ sharded & MultiQueue idea & $4 \times$ threads short lists, one lock each; appro
 \end{table}
 
 \subsubsection{Lazy List}
-In the lazy list, \texttt{pop\_min} walks from the head and takes the first node that is not yet taken. An atomic exchange on the \texttt{taken} flag decides which thread wins it. Unlinking taken nodes is deferred: whoever obtains the head's lock removes the taken prefix. A push locks only the predecessor and checks that it is still linked. It may insert after a taken node, because that node is still reachable.
+As in the lazy list of the lecture, a node is first removed logically, by setting its \texttt{removed} flag, and unlinked later. \texttt{pop\_min} walks from the head and removes the first node that is not yet removed; an atomic exchange on the flag decides which thread wins it. Unlinking is deferred: whoever obtains the head's lock unlinks the removed prefix. A push locks only the predecessor and validates that it is still linked. Unlike the lecture's validation, it accepts a predecessor that is removed but still linked, because that node is still reachable.
 
 \begin{lstlisting}[language=C++,caption={Lazy list: pop\_min}]
 bool pop_min(Entry& out, int) {
     for (Node* node = head_.next; node != &tail_; node = node->next) {
-        if (node->taken.load()) continue;
-        if (node->taken.exchange(true)) continue;  // another thread won it
+        if (node->removed.load()) continue;
+        if (node->removed.exchange(true)) continue;  // another thread won it
         out = node->entry;
-        clean_front();  // unlink taken nodes at the front, if the head lock is free
+        clean_front();  // unlink removed nodes at the front, if the head lock is free
         return true;
     }
     return false;
@@ -204,7 +204,7 @@ Road networks & District~1 (20 pairs, all versions and thread counts) and Ho Chi
 \end{tabularx}
 \end{table}
 
-Result on Linux (GCC 15.3): ALL PASS, 3,580,328 checks. The benchmark program additionally checks every exact result against the sequential heap result.
+Result on Linux (GCC 15.3): ALL PASS, 3,580,324 checks. The benchmark program additionally checks every exact result against the sequential heap result.
 
 \subsubsection{ThreadSanitizer}
 Passing tests cannot prove the absence of data races, so the whole test program was also built with \texttt{-fsanitize=thread} and run on District~1. ThreadSanitizer reported no data race.
@@ -223,7 +223,7 @@ To check that the tests can detect concurrency bugs, \texttt{mutation\_test.sh} 
 no-validate & optimistic list does not validate & caught: entry popped twice \\
 lazy-no-check & lazy push does not check its predecessor & caught: entry popped twice \\
 lazy-no-unlinked & lazy push ignores the unlinked flag & caught: entry popped twice \\
-lazy-double-take & lazy pop takes a node without an atomic exchange & caught: entry popped twice \\
+lazy-double-remove & lazy pop removes a node without an atomic exchange & caught: entry popped twice \\
 coarse-no-lock & coarse push without the lock & caught: hang \\
 store-not-cas & label published by a plain store & caught: wrong cost \\
 cas-keeps-worse & CAS replaces a better label by a worse one & caught: wrong cost \\
@@ -257,8 +257,6 @@ Thread counts & 1, 2, 4, 8, 16 \\
 \bottomrule
 \end{tabularx}
 \end{table}
-
-% TODO: add the platforms of the other members after they run run_all.sh (see HUONG_DAN.md).
 
 The programs ran in Linux because Windows Smart App Control on this machine blocks newly compiled executables. Each experiment uses 5 random source--target pairs (12--18~km apart in a straight line; 3--5~km for vector cost) and 3 repetitions. A pair's time is the median of its repetitions; a table value is the mean over the pairs. Times include allocating per-query arrays and starting the threads.
 
@@ -395,7 +393,7 @@ From the \texttt{A2\_Ex3\_Parallel\_AStar} directory, one command builds the pro
 \begin{lstlisting}[language=bash]
 ./run_all.sh platform1_name     # results in results/platform1_name/
 \end{lstlisting}
-It needs a C++20 compiler (GCC 11 or later); \texttt{matplotlib} is optional. On Windows, Docker can be used instead of MSYS2 (\texttt{HUONG\_DAN.md}):
+It needs a C++20 compiler (GCC 11 or later); \texttt{matplotlib} is optional. Without a compiler on Windows, Docker can be used:
 \begin{lstlisting}[language=bash]
 docker run --rm -v "${PWD}:/work" -w /work gcc:15 bash -c "apt-get update -qq && apt-get install -y -qq python3-matplotlib > /dev/null && bash run_all.sh platform1_name"
 \end{lstlisting}
