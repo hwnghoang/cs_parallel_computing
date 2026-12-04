@@ -8,7 +8,7 @@ This part merges the sequential A* algorithm of Exercise~1 with the concurrent s
     \item Scalar cost (length) with static, uncertain, and dynamic heuristics, and vector cost (length, time) with a Pareto front.
     \item Results are exact: every version returns the optimal route (or the full Pareto front) for every thread count and every heuristic, because termination does not depend on the order of the queue.
     \item Correctness is checked against Bellman-Ford and brute-force enumeration (about 3.58 million checks), ThreadSanitizer, and a mutation test that shows the tests detect real concurrency bugs.
-    \item On a 16-thread Intel i5-13400F, the sharded version is 1.7$\times$ faster than the sequential heap on the road network as it is, and 5.9$\times$ faster when the heuristic is expensive. Coarse-grained locking does not scale.
+    \item On three platforms with 12 to 20 hardware threads, the sharded version is 1.6--2.7$\times$ faster than the sequential heap on the road network as it is, and 3.7--5.9$\times$ faster when the heuristic is expensive. Coarse-grained locking does not scale on any of them.
 \end{itemize}
 
 The source code is in the \texttt{A2\_Ex3\_Parallel\_AStar} directory.
@@ -23,7 +23,7 @@ The source code is in the \texttt{A2\_Ex3\_Parallel\_AStar} directory.
 \midrow
 Adapt the sequential A* and the concurrent sorted list so that they can be merged & Priority entries with duplicates, \texttt{pop\_min}, lazy decrease-key, atomic labels, a termination counter, and a bound-based stopping rule (Section~\ref{sec:ex3-adapt}). \\
 Test the correctness of parallel A* & Independent oracles, path re-validation, ThreadSanitizer, mutation test (Section~\ref{sec:ex3-tests}). \\
-Performance and scalability study of all sequential and parallel versions & 8 versions $\times$ 1--16 threads, four experiments; execution time, search overhead, and route quality (Section~\ref{sec:ex3-perf}). \\
+Performance and scalability study of all sequential and parallel versions & 8 versions, 1--20 threads, three platforms, four experiments; execution time, speedup, efficiency, overhead, and route quality (Section~\ref{sec:ex3-perf}). \\
 Exponential backoff & A spin lock with and without backoff, compared in the coarse list; backoff also used for retries and idle threads. \\
 Dynamic, uncertain, and vector heuristics of Exercise~1 & All supported in parallel. Dynamic heuristic for scalar cost only. \\
 \bottomrule
@@ -244,21 +244,23 @@ All 11 mutants that break correctness are caught. The 2 survivors only make the 
 \subsubsection{Experimental Setup}
 \begin{table}[H]
 \centering
-\caption{Platform used for Exercise 3}
-\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.5cm}X}
+\caption{Platforms used for Exercise 3}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.6cm}*{3}{>{\raggedright\arraybackslash}X}}
 \toprule
-\textbf{Specification} & \textbf{Value} \\
+\textbf{Specification} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
 \midrow
-Processor & Intel Core i5-13400F, 6 performance + 4 efficiency cores, 16 hardware threads \\
-Memory & 64~GB \\
-Operating system & Linux (Docker, WSL2) on Windows 11 \\
-Compiler & GCC 15.3, \texttt{-O2} \\
-Thread counts & 1, 2, 4, 8, 16 \\
+Processor & Intel i5-13400F & Intel i5-11400H & Intel i7-13650HX \\
+Cores & 6 performance + 4 efficiency & 6 & 6 performance + 8 efficiency \\
+Hardware threads & 16 & 12 & 20 \\
+Memory & 63.8~GB & 15.8~GB & 23.7~GB \\
+Environment & Linux (Docker, WSL2) on Windows 11 & Windows 10, MSYS2 & Linux (WSL2) on Windows 11 \\
+Compiler & GCC 15.3 & GCC 16.2 & GCC 15.3 \\
+Thread counts & 1, 2, 4, 8, 16 & 1, 2, 4, 8, 12 & 1, 2, 4, 8, 16, 20 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-The programs ran in Linux because Windows Smart App Control on this machine blocks newly compiled executables. Each experiment uses 5 random source--target pairs (12--18~km apart in a straight line; 3--5~km for vector cost) and 3 repetitions. A pair's time is the median of its repetitions; a table value is the mean over the pairs. Times include allocating per-query arrays and starting the threads.
+All programs were compiled with \texttt{-O2}. Platform~1 ran in Linux because Windows Smart App Control on that machine blocks newly compiled executables. Every platform used the same 5 random source--target pairs (12--18~km apart in a straight line; 3--5~km for vector cost) and 3 repetitions. A pair's time is the median of its repetitions; a table value is the mean over the pairs. Times include allocating per-query arrays and starting the threads. The correctness tests passed on all three platforms before the benchmarks ran.
 
 \begin{table}[H]
 \centering
@@ -275,117 +277,144 @@ pareto & The same scaling question for vector cost. \\
 \end{tabularx}
 \end{table}
 
-\subsubsection{Execution Time}
+\subsubsection{Metrics}
+Following the performance analysis of the course, $T_s$ is the time of the best sequential algorithm, the sequential A* with a binary heap, and $T_p$ the time with $p$ threads. We report the speedup $S_p = T_s / T_p$, the efficiency $E_p = S_p / p$, and the total parallel overhead $T_0 = p\,T_p - T_s$. Comparing with the sequential sorted list instead would overstate the speedup about four times.
+
+\subsubsection{Execution Time and Speedup}
+Each cell gives the time in ms at the best thread count, then the speedup $S_p$ and that thread count $p$. For the coarse list, the best of its three locks is shown.
+
 \begin{table}[H]
 \centering
-\caption{Experiment \texttt{cheap}: time in ms (sequential heap 11.1~ms, sorted list 43.6~ms)}
-\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.3cm}YYYYY}
+\caption{Experiment \texttt{cheap}: time in ms ($S_p$, $p$)}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.6cm}YYY}
 \toprule
-\textrm{\textbf{OPEN list}} & \textbf{1 thr} & \textbf{2 thr} & \textbf{4 thr} & \textbf{8 thr} & \textbf{16 thr} \\
+\textbf{Version} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
 \midrow
-coarse-mutex & 46.6 & 176.7 & 166.1 & 209.2 & 251.9 \\
-coarse-ttas & 48.0 & 70.0 & 75.5 & 82.9 & 95.0 \\
-coarse-backoff & 47.4 & 50.3 & 56.0 & 66.0 & 114.1 \\
-optimistic & 101.3 & 69.3 & 42.3 & 31.4 & 31.9 \\
-lazy & 59.0 & 42.6 & 26.7 & 19.8 & 19.0 \\
-sharded & 20.2 & 15.3 & 9.1 & 6.7 & \textbf{6.5} \\
+sequential heap & 11.1 & 28.0 & 13.0 \\
+sequential sorted list & 43.6 (0.25) & 101.2 (0.28) & 47.2 (0.28) \\
+coarse (best lock) & 46.6 (0.24, 1) & 97.2 (0.29, 1) & 50.4 (0.26, 1) \\
+optimistic & 31.4 (0.36, 8) & 44.7 (0.63, 12) & 50.4 (0.26, 4) \\
+lazy & 19.0 (0.59, 16) & 28.5 (0.98, 12) & 25.8 (0.50, 8) \\
+sharded & \textbf{6.5 (1.72, 16)} & \textbf{10.5 (2.66, 12)} & \textbf{8.1 (1.60, 8)} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \begin{table}[H]
 \centering
-\caption{Experiment \texttt{costly}: time in ms (sequential heap 97.9~ms, sorted list 129.7~ms)}
-\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.3cm}YYYYY}
+\caption{Experiment \texttt{costly}: time in ms ($S_p$, $p$)}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.6cm}YYY}
 \toprule
-\textrm{\textbf{OPEN list}} & \textbf{1 thr} & \textbf{2 thr} & \textbf{4 thr} & \textbf{8 thr} & \textbf{16 thr} \\
+\textbf{Version} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
 \midrow
-coarse-mutex & 130.1 & 342.3 & 289.5 & 286.6 & 309.2 \\
-coarse-ttas & 130.6 & 94.0 & 81.4 & 85.3 & 103.1 \\
-coarse-backoff & 130.7 & 98.2 & 97.2 & 100.4 & 132.3 \\
-optimistic & 185.7 & 108.9 & 62.6 & 41.8 & 36.7 \\
-lazy & 145.5 & 87.2 & 47.0 & 31.5 & 24.2 \\
-sharded & 103.2 & 57.2 & 29.6 & 18.7 & \textbf{16.6} \\
+sequential heap & 97.9 & 203.3 & 110.1 \\
+sequential sorted list & 129.7 (0.75) & 251.2 (0.81) & 141.9 (0.78) \\
+coarse (best lock) & 81.4 (1.20, 4) & 151.6 (1.34, 8) & 95.0 (1.16, 4) \\
+optimistic & 36.7 (2.67, 16) & 67.0 (3.04, 12) & 68.6 (1.61, 8) \\
+lazy & 24.2 (4.05, 16) & 49.7 (4.09, 12) & 41.6 (2.65, 8) \\
+sharded & \textbf{16.6 (5.89, 16)} & \textbf{36.9 (5.52, 12)} & \textbf{29.6 (3.72, 8)} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \begin{table}[H]
 \centering
-\caption{Experiment \texttt{pareto}: time in ms (sequential heap 29.4~ms, sorted list 200.8~ms)}
-\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.3cm}YYYYY}
+\caption{Experiment \texttt{pareto}: time in ms ($S_p$, $p$)}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.6cm}YYY}
 \toprule
-\textrm{\textbf{OPEN list}} & \textbf{1 thr} & \textbf{2 thr} & \textbf{4 thr} & \textbf{8 thr} & \textbf{16 thr} \\
+\textbf{Version} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
 \midrow
-coarse-mutex & 205.2 & 579.8 & 591.2 & 640.6 & 683.0 \\
-coarse-ttas & 202.7 & 230.7 & 242.3 & 261.5 & 311.3 \\
-coarse-backoff & 193.6 & 214.4 & 225.6 & 249.0 & 343.8 \\
-optimistic & 388.0 & 225.0 & 134.0 & 86.5 & 88.4 \\
-lazy & 214.6 & 140.3 & 80.9 & 51.0 & 39.3 \\
-sharded & 60.5 & 40.1 & 24.3 & \textbf{18.9} & 22.3 \\
+sequential heap & 29.4 & 71.9 & 26.8 \\
+sequential sorted list & 200.8 (0.15) & 328.7 (0.22) & 185.1 (0.14) \\
+coarse (best lock) & 193.6 (0.15, 1) & 343.5 (0.21, 1) & 181.1 (0.15, 1) \\
+optimistic & 86.5 (0.34, 8) & 125.8 (0.57, 12) & 60.8 (0.44, 16) \\
+lazy & 39.3 (0.75, 16) & 75.7 (0.95, 12) & 33.1 (0.81, 20) \\
+sharded & \textbf{18.9 (1.55, 8)} & \textbf{31.3 (2.30, 8)} & \textbf{18.5 (1.45, 8)} \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.85\textwidth]{Images/ex3_cheap.png}
+\includegraphics[width=\textwidth]{Images/ex3_cheap.png}
 \caption{Speedup over the sequential heap, experiment \texttt{cheap}}
 \end{figure}
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=0.85\textwidth]{Images/ex3_costly.png}
+\includegraphics[width=\textwidth]{Images/ex3_costly.png}
 \caption{Speedup over the sequential heap, experiment \texttt{costly}}
 \end{figure}
 
-\subsubsection{Search Overhead}
-A relaxed queue may hand out entries that sequential A* would never expand. Table~\ref{tab:ex3-overhead} shows the number of expansions relative to the sequential heap (61,930 expansions on average for the scalar experiments).
+\subsubsection{Efficiency and Parallel Overhead}
+Table~\ref{tab:ex3-efficiency} gives the metrics of the sharded version with all hardware threads, and with the best thread count where it differs.
 
 \begin{table}[H]
 \centering
-\caption{Expansions relative to the sequential heap, 16 threads}
+\caption{Sharded version: speedup, efficiency, and total overhead $T_0$ in ms}
+\label{tab:ex3-efficiency}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.2cm}>{\centering\arraybackslash}p{1cm}YYY}
+\toprule
+\textbf{Platform} & \textbf{$p$} & \textbf{cheap: $S_p$ / $E_p$ / $T_0$} & \textbf{costly: $S_p$ / $E_p$ / $T_0$} & \textbf{pareto: $S_p$ / $E_p$ / $T_0$} \\
+\midrow
+Platform 1 & 16 & 1.72 / 0.11 / 92 & 5.89 / 0.37 / 168 & 1.32 / 0.08 / 327 \\
+Platform 2 & 12 & 2.66 / 0.22 / 98 & 5.52 / 0.46 / 239 & 2.16 / 0.18 / 328 \\
+Platform 3 & 20 & 0.86 / 0.04 / 290 & 3.33 / 0.17 / 552 & 1.21 / 0.06 / 416 \\
+Platform 3 & 8 & 1.60 / 0.20 / 52 & 3.72 / 0.47 / 127 & 1.45 / 0.18 / 121 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Search Overhead}
+A relaxed queue may hand out entries that sequential A* would never expand: this is the excess computation of the parallel version. Table~\ref{tab:ex3-overhead} shows the number of expansions relative to the sequential heap (61,930 expansions on average for the scalar experiments), with all hardware threads.
+
+\begin{table}[H]
+\centering
+\caption{Expansions relative to the sequential heap: cheap / costly / pareto}
 \label{tab:ex3-overhead}
 \begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4cm}YYY}
 \toprule
-\textbf{OPEN list} & \textbf{cheap} & \textbf{costly} & \textbf{pareto} \\
+\textbf{OPEN list} & \textbf{Platform 1 (16)} & \textbf{Platform 2 (12)} & \textbf{Platform 3 (20)} \\
 \midrow
-coarse (all three locks) & 1.00--1.01 & 1.00--1.01 & 1.00 \\
-optimistic & 1.01 & 1.01 & 1.00 \\
-lazy & 1.10 & 1.02 & 1.01 \\
-sharded & 1.06 & 1.14 & 1.02 \\
+coarse (all three locks) & 1.00--1.01 & 1.00--1.01 & 1.00--1.02 \\
+optimistic & 1.01 / 1.01 / 1.00 & 1.00 / 1.01 / 1.00 & 1.02 / 1.02 / 1.00 \\
+lazy & 1.10 / 1.02 / 1.01 & 1.03 / 1.01 / 1.00 & 1.11 / 1.03 / 1.01 \\
+sharded & 1.06 / 1.14 / 1.02 & 1.04 / 1.05 / 1.01 & 1.10 / 1.11 / 1.03 \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
 \subsubsection{Quality of Outcomes}
 \label{sec:ex3-quality}
+With the exact stop, every run returned the optimal route on every platform: 1,440 of 1,440 runs on Platforms~1 and~2 and 1,710 of 1,710 on Platform~3, over all versions, heuristics, and thread counts. Table~\ref{tab:ex3-quality} shows what the first-goal stop gives up. Each cell counts the optimal routes among the 120 runs of the sequential and parallel versions (with all hardware threads), and gives the worst excess, that is, route length / optimal length $- 1$.
+
 \begin{table}[H]
 \centering
-\caption{Route quality, 16 threads, 15 runs per row (excess = route length / optimal length $- 1$)}
-\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{1.8cm}>{\raggedright\arraybackslash}p{1.9cm}X>{\centering\arraybackslash}p{2.2cm}}
+\caption{First-goal stop: optimal routes out of 120, and worst excess}
+\label{tab:ex3-quality}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.6cm}YYY}
 \toprule
-\textbf{Heuristic} & \textbf{Stop} & \textbf{Optimal routes} & \textbf{Worst excess} \\
+\textbf{Heuristic} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
 \midrow
-any & exact & 15/15 for every version & 0 \\
-static & first goal & 15/15 sequential, coarse, optimistic; 12/15 lazy; 13/15 sharded & +0.20\% \\
-uncertain & first goal & 6/15, already sequentially & +1.33\% \\
-dynamic & first goal & 10--15/15 for the parallel versions & +0.28\% \\
+static & 115 (+0.20\%) & 116 (+0.16\%) & 117 (+0.10\%) \\
+uncertain & 50 (+1.33\%) & 48 (+1.48\%) & 48 (+2.71\%) \\
+dynamic & 107 (+0.28\%) & 114 (+0.07\%) & 108 (+0.29\%) \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Being exact has a price when the heuristic is uncertain: only $g$ can be used for skipping, and the sequential heap needs 77.2~ms instead of 14.2~ms with the first-goal stop. The sharded version with 16 threads reduces this to 31.5~ms (2.5$\times$). With the dynamic heuristic, the sharded version is 3.7$\times$ faster than the sequential heap (11.4 vs 41.8~ms).
+With the static heuristic, the sequential versions are always optimal. The parallel versions are not: most often the relaxed lazy and sharded lists, but on Platforms~2 and~3 also the exact coarse and optimistic lists, because a better path can still be in another thread's hands when the target is popped. With the uncertain heuristic, even sequential A* is not optimal, because $h$ overestimates.
+
+Being exact has a price when the heuristic is uncertain: only $g$ can be used for skipping, so the sequential heap needs 77.2, 172.8, and 81.9~ms on the three platforms instead of 14.2, 33.8, and 21.3~ms with the first-goal stop. With all hardware threads, the sharded version brings this down to 31.5, 52.7, and 54.5~ms (speedup 2.45, 3.28, and 1.50). With the dynamic heuristic, its speedup is 3.66, 4.82, and 1.83.
 
 \subsubsection{Discussion}
 \begin{enumerate}
-    \item \textbf{The sorted list is the bottleneck.} Inserting into a sorted list is $O(n)$, so even sequentially it is 4$\times$ slower than a heap on \texttt{cheap}. Every version built on one exact list starts far behind the sequential heap, which is the fair baseline.
-    \item \textbf{Coarse-grained locking does not scale}, whatever the lock. With \texttt{std::mutex}, going from 1 to 2 threads makes it 3.8$\times$ slower, because waiting threads are put to sleep and woken by the operating system. Spin locks lose less. On \texttt{cheap}, backoff beats plain spinning up to 8 threads (66 vs 83~ms) but waits too long at 16 (114 vs 95~ms).
-    \item \textbf{Optimistic scales} (101 to 32~ms) although each validation traverses the list again: the traversals run in parallel and only the head is contended.
-    \item \textbf{Lazy is faster than optimistic}: it never traverses twice, and \texttt{pop\_min} does not wait for a lock. It pays with up to 10\% extra expansions.
-    \item \textbf{Sharded is the only version faster than the sequential heap} on the road network as it is: lists are shorter and threads rarely meet. Its extra expansions stay between 6\% and 14\%.
-    \item \textbf{Granularity decides.} The same code reaches 1.7$\times$ when an expansion is cheap and 5.9$\times$ when it is expensive. Short searches (4--7~ms) gain only 1.1--1.9$\times$: starting the threads and the narrow beginning of the search, when OPEN holds only a few entries, take a large share.
-    \item \textbf{Beyond 8 threads the gain is small.} The processor has 6 performance cores; additional threads share a core (hyper-threading) or run on the slower efficiency cores.
+    \item \textbf{Parallel A* is an exploratory decomposition.} The search space is not split in advance: threads take states from a shared OPEN list, and what one thread expands depends on what the others have found. Such decompositions can show speedup anomalies in either direction. Here the effect stays small and only slows the search down: up to 14\% extra expansions (Table~\ref{tab:ex3-overhead}), and never a worse route with the exact stop.
+    \item \textbf{The sorted list costs more than parallelism gains.} Inserting into a sorted list is $O(n)$, so even sequentially it is 3.6--3.9$\times$ slower than the heap on \texttt{cheap} and about 7$\times$ on \texttt{pareto}. Measured against the best sequential algorithm, every version built on one exact list starts far behind.
+    \item \textbf{Coarse-grained locking does not scale on any platform.} Its best result is with 1 thread for \texttt{cheap} and \texttt{pareto}. The overhead is synchronization: with \texttt{std::mutex}, going from 1 to 2 threads makes Platform~1 3.8$\times$ slower, because waiting threads are put to sleep by the operating system. Spin locks lose less. Backoff helps on Platform~1 up to 8 threads (66 vs 83~ms on \texttt{cheap}), but waits too long at 16 (114 vs 95~ms).
+    \item \textbf{One OPEN list is centralized load balancing.} All threads take work from the head of the same list, which becomes the contended spot. Optimistic and lazy reduce the time each thread holds it; lazy is faster because it never traverses twice and its \texttt{pop\_min} takes no lock. The sharded list distributes the work queue: threads mostly meet on different shards, which is why it is the only version that beats the sequential heap in every experiment on all three platforms.
+    \item \textbf{Granularity decides.} With a cheap heuristic, the best speedup is 1.6--2.7$\times$; with an expensive one, 3.7--5.9$\times$. With all hardware threads on Platforms~1 and~2, the efficiency rises from 0.11--0.22 to 0.37--0.46. Platform~2 has the highest efficiency: on the older processor each expansion takes longer, so synchronization is a smaller share of the work. Short searches gain least: on Platform~1, pairs of 4--7~ms gain only 1.1--1.9$\times$, because starting the threads and the narrow beginning of the search, when OPEN holds only a few entries, leave threads idle.
+    \item \textbf{More threads can be slower.} On Platform~3, the sharded version is fastest with 8 threads in every experiment; with 20 threads its total overhead grows 3.4--5.6$\times$ (Table~\ref{tab:ex3-efficiency}) and the \texttt{cheap} search becomes slower than the sequential heap. Its 6 performance cores are shared beyond 6 threads, the 8 efficiency cores are slower, and more threads mean more contention on the shared state. On Platform~1, the gain from 8 to 16 threads is also small for the same reason.
 \end{enumerate}
 
 \subsection{Running the Program}
@@ -419,7 +448,7 @@ export\_graph.py, check\_export.py & graph export from Exercise~1's loader, and 
 
 \subsection{Limitations and Future Work}
 \begin{itemize}
-    \item The study so far covers one platform, inside a virtual machine, with 5 source--target pairs.
+    \item The study uses 5 source--target pairs; two of the three platforms ran Linux inside a virtual machine (WSL2).
     \item The sorted list remains $O(n)$ per insertion; a concurrent skip list or a relaxed heap would remove this bottleneck.
     \item Nodes removed from the lazy and optimistic lists are freed only after a query; a long-running service would need safe memory reclamation such as hazard pointers or epochs.
     \item The dynamic heuristic is implemented for scalar cost only.
@@ -430,4 +459,4 @@ export\_graph.py, check\_export.py & graph export from Exercise~1's loader, and 
 \subsection{Conclusion}
 Merging A* with a concurrent sorted list requires changes on both sides: the list must become a priority queue that allows duplicates and removes its minimum atomically, and A* must publish labels atomically, detect termination with a counter, and stop on a bound instead of on the first target. With these changes, every version is exact regardless of the order in which the queue hands out entries.
 
-The experiments show that the synchronization scheme matters more than the number of threads. A coarse-grained lock serializes the search, while the lazy and sharded lists scale. Only the sharded list beats a sequential heap on the city's road network: 1.7$\times$ with a cheap heuristic and 5.9$\times$ with an expensive one.
+The experiments show that the synchronization scheme matters more than the number of threads. A coarse-grained lock serializes the search, while the lazy and sharded lists scale. Only the sharded list, which distributes the work queue, beats a sequential heap in every experiment on all three platforms: 1.6--2.7$\times$ with a cheap heuristic and 3.7--5.9$\times$ with an expensive one. More threads than performance cores can make the search slower again.
