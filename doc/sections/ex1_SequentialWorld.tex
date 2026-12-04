@@ -1,0 +1,396 @@
+\section{The A* Algorithm in the Sequential World}
+
+\subsection{Executive Summary}
+This report presents a sequential A* routing program on an OpenStreetMap road-network graph covering central District 1, Ho Chi Minh City. It supports two route evaluation modes: scalar A*, which minimizes distance in meters, and vector A*, which retains Pareto-optimal trade-offs between distance and estimated travel time.
+
+The road network is a directed multigraph. Each edge stores its length, estimated travel time, speed, and OSM way ID.
+
+\begin{itemize}
+    \item Scalar A* updates labels, skips stale queue entries, and provides a safe mode for uncertain heuristics.
+    \item Vector A* maintains multiple nondominated labels at each node and returns the complete Pareto front.
+    \item Correctness is checked against Dijkstra, exhaustive simple-path enumeration, route-edge validation, and real OSM data.
+\end{itemize}
+
+Latest test result: PASS, with 214 algorithm checks, 20 node-pair checks on the real OSM network, and 30 random graphs.
+
+\subsection{Requirements and Scope}
+\begin{table}[H]
+\centering
+\caption{Requirements and implementation scope}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5cm}X}
+\toprule
+\textbf{Requirement} & \textbf{Implementation} \\
+\midrow
+Sequential A* on a real road network & Implemented in \texttt{astar.py} using \texttt{networkx.MultiDiGraph}. \\
+Find a route between two locations & The CLI accepts coordinates and snaps them to the nearest OSM node. \\
+Dynamic heuristic & Recompute OPEN priorities using step when \texttt{--dynamic} is enabled. \\
+Uncertain heuristic & Apply bounded noise to the heuristic and enable safe search with \texttt{--uncertain}. \\
+Vector evaluation & Pareto optimization over \((length, time)\), without collapsing the objective into a scalar value. \\
+Correctness validation & Compare against Dijkstra and brute force, and validate exact edge keys. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The current scope is a local OSM snapshot and does not represent the entire Ho Chi Minh City road network. The command-line interface is implemented in \texttt{cli\_astar.py}.
+
+\subsection{Modeling the Real Road Network}
+
+\subsubsection{Vertices, Edges, and the Graph}
+The network is represented as a \texttt{networkx.MultiDiGraph}. Each vertex is an OSM node with latitude and longitude coordinates. Each segment between consecutive nodes in an OSM way forms an edge.
+
+\begin{itemize}
+    \item The graph is directed to represent one-way streets.
+    \item The multigraph preserves multiple ways or parallel road segments connecting the same pair of nodes.
+    \item Each edge key is stored as \((way\_id, segment\_index)\).
+    \item Bidirectional roads are added in both directions.
+    \item Roads tagged \texttt{oneway=-1} are added in the reverse direction.
+\end{itemize}
+
+\subsubsection{Edge Weights}
+\[
+length(e)=\text{Haversine distance between endpoints in meters},
+\qquad
+time(e)=length(e)/speed(e)\text{ in seconds}.
+\]
+
+The Haversine distance uses an Earth radius of 6,371,009~m. Default speeds are selected by road type (motorway, trunk, primary, secondary, tertiary, residential, service, living\_street, and unclassified). A valid positive \texttt{maxspeed} in km/h overrides the default speed.
+
+\begin{lstlisting}[language=Python,caption={Haversine distance and edge loading}]
+def distance(a, b):
+    lat1, lon1, lat2, lon2 = map(math.radians, (*a, *b))
+    return 6371009 * 2 * math.asin(math.sqrt(x))
+
+attrs = dict(length=length, time=length/(speed/3.6),
+             way=way['id'], highway=tags['highway'])
+graph.add_edge(a, b, key=(way['id'], i), **attrs)
+\end{lstlisting}
+
+\subsubsection{Data and Geographic Scope}
+The OpenStreetMap data was queried using the following bounding box:
+\begin{itemize}
+    \item Longitude: \(106.690\) to \(106.708\)
+    \item Latitude: \(10.770\) to \(10.783\)
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\caption{Local OSM snapshot}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{6cm}X}
+\toprule
+\textbf{Information} & \textbf{Value} \\
+\midrow
+Number of nodes & 3,069 \\
+Number of directed edges & 5,000 \\
+Number of distinct ways & 761 \\
+Actual latitude range & 10.7676105--10.7846634 \\
+Actual longitude range & 106.6838744--106.7125456 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+OSM may return nodes belonging to ways that extend beyond the query bounding box, so the actual coverage is larger than the requested box. The CLI maps each input coordinate to its nearest graph node using a linear scan. The snapping distance is not included in the route cost, and locations are not interpolated onto edges.
+
+\subsection{Scalar A* Algorithm}
+
+\subsubsection{Evaluation Function}
+\[
+g(n)=\text{actual accumulated cost from the source to }n,\qquad
+h(n)=\text{estimated remaining cost from }n\text{ to the destination},
+\]
+\[
+f(n)=g(n)+h(n).
+\]
+
+\(g(n)\) is computed from edge weights. \(h(n)\) is used only to order OPEN. The destination result is \(g(target)\), not \(f(target)\). Each heap entry contains \((f, serial, node, g)\).
+
+\subsubsection{Expansion and Relaxation}
+\begin{enumerate}
+    \item Validate that the source and destination exist and that all edge weights are finite and nonnegative.
+    \item Initialize \(g(source)=0\) and push the source into the heap.
+    \item Pop the label with the smallest \(f\), then skip it if its \(g\) value is no longer \texttt{best[node]}.
+    \item If the node is the destination and safe mode is disabled, stop.
+    \item For each outgoing edge, compute \texttt{candidate=g(node)+w(edge)}.
+    \item If \texttt{candidate<best[v]}, update \texttt{best[v]} and \texttt{parent[v]}, then push a new entry.
+    \item Reconstruct the route by following parent links and reversing the edge sequence.
+\end{enumerate}
+
+Nodes are not permanently locked in CLOSED. If a better path is found, a node can be updated and reopened. A stale heap entry is discarded when its \(g\) value no longer equals \texttt{best[node]}.
+
+\begin{lstlisting}[language=Python]
+candidate = cost + data[weight]
+if candidate < best.get(v, math.inf):
+    best[v] = candidate
+    parent[v] = (u, v, key)
+    heapq.heappush(queue, entry(v, candidate))
+\end{lstlisting}
+
+\subsubsection{Admissibility and Consistency}
+The default heuristic is the Haversine distance from a node to the destination. For length-based edge weights, it is admissible because straight-line distance cannot exceed the length of a road-route segment chain.
+
+With a static admissible or consistent heuristic, the search may stop when the destination is popped. When the heuristic is inconsistent or uncertain, early termination is not safe. The \texttt{--uncertain} option enables \texttt{safe=True}, so the search continues until OPEN is empty and allows labels to be corrected.
+
+\subsection{Dynamic and Uncertain Heuristics}
+
+\subsubsection{Dynamic Heuristic}
+Both algorithms use the same heuristic interface:
+\[
+heuristic(node,target,step),
+\]
+where \texttt{step} is the number of expansions performed. With \texttt{--dynamic}, before selecting the next entry, the program removes stale entries, recomputes the heuristic for every live OPEN entry, and rebuilds the heap.
+
+Recomputing priorities costs \(O(|OPEN|)\) per expansion. This keeps queue order consistent with the changing heuristic, although larger networks may require an indexed or versioned heap. Edge costs and graph topology remain fixed during each search.
+
+\subsubsection{Uncertain Heuristic}
+With \texttt{--uncertain}, the Haversine distance is multiplied by a random factor in the interval \([0.8,1.2]\). The default seed is 20261105. This is an illustrative noise model for testing robustness, not a calibrated traffic distribution.
+
+In scalar mode, \texttt{scalar\_astar} runs with \texttt{safe=True}. In vector mode, all live labels are processed until the queue is exhausted, and the Pareto front is determined from actual \((length,time)\) costs rather than heuristic estimates.
+
+\subsection{Vector A* and the Pareto Front}
+
+\subsubsection{Vector Cost}
+\[
+C(P)=\big(length(P),time(P)\big).
+\]
+Length is measured in meters and estimated time in seconds.
+
+A vector \(a\) dominates vector \(b\) if every component of \(a\) is no greater than the corresponding component of \(b\) and at least one component is strictly smaller.
+
+\subsubsection{Managing Multiple Labels}
+A node may have multiple nondominated labels. Each label stores the node, its \((length,time)\) cost, its parent label, and the incoming edge.
+
+\begin{enumerate}
+    \item Discard a new label if an existing live label at the next node weakly dominates it.
+    \item Remove existing labels at the next node that the new label dominates.
+    \item Add the new label to \texttt{live[node]} and the heap.
+\end{enumerate}
+
+When the heap is empty, the live labels at the destination form the Pareto front. Each label is reconstructed through its own parent chain, preventing paths from being mixed.
+
+\begin{lstlisting}[language=Python]
+def dominates(a, b):
+    return all(x <= y for x, y in zip(a, b))
+
+candidate = (cost[0]+data['length'], cost[1]+data['time'])
+if any(dominates(labels[j][1], candidate) for j in live[v]):
+    continue
+\end{lstlisting}
+
+\subsubsection{Vector Heuristic}
+\[
+h_{length}=\text{Haversine distance to destination},\qquad
+h_{time}=h_{length}/13.4,\qquad
+h=(h_{length},h_{time}).
+\]
+
+The speed 13.4~m/s is a fixed reference value in the program, not a proven lower bound for every edge. Therefore, the vector heuristic affects only expansion order. The final front is determined by dominance over actual route-cost vectors.
+
+\subsection{Running the Program}
+Run these commands from the \texttt{A2\_Ex1\_A\_Algorithm} directory:
+\begin{lstlisting}[language=bash]
+python cli_astar.py 10.7765 106.6925 10.7810 106.7040 --mode scalar
+python cli_astar.py 10.7765 106.6925 10.7810 106.7040 --mode vector
+python cli_astar.py 10.7765 106.6925 10.7810 106.7040 --mode scalar --dynamic --uncertain
+\end{lstlisting}
+
+Arguments are ordered as \texttt{source\_lat source\_lon target\_lat target\_lon}. The CLI prints JSON to the terminal and saves output files using \texttt{--png} and \texttt{--json}.
+
+\begin{table}[H]
+\centering
+\caption{Command-line options}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{4cm}X}
+\toprule
+\textbf{Option} & \textbf{Description} \\
+\midrow
+--mode scalar|vector & Select scalar A* or vector A*. \\
+--dynamic & Recompute heuristic values for OPEN labels. \\
+--uncertain & Add bounded noise and enable safe mode. \\
+--seed & Reproducible random seed (default: 20261105). \\
+--data & Path to the OSM snapshot. \\
+--png, --json & Output image and result file names. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Test Design and Results}
+
+\subsubsection{Dijkstra Baseline}
+On test graphs, scalar A* costs are compared with \texttt{networkx.dijkstra\_path\_length}. Because Dijkstra does not use a heuristic, it provides an independent baseline.
+
+\begin{lstlisting}[language=Python]
+expected = nx.dijkstra_path_length(graph, s, t, weight='length')
+r = scalar_astar(graph, s, t, h, safe=mode != 'static')
+assert r['cost'] == expected
+\end{lstlisting}
+
+\subsubsection{Route Validation}
+\begin{itemize}
+    \item Each reconstructed edge starts at the current node.
+    \item The edge key \((way\_id,segment\_index)\) exists in the MultiDiGraph.
+    \item The sum of edge weights matches \texttt{result['cost']}.
+    \item The reconstructed route ends at the destination.
+\end{itemize}
+
+\begin{lstlisting}[language=Python]
+assert u == node and graph.has_edge(u, v, key)
+costs[i] += graph[u][v][key][w]
+assert node == t
+\end{lstlisting}
+
+\subsubsection{Exhaustive Pareto Enumeration}
+On small graphs, the test uses \texttt{nx.all\_simple\_edge\_paths} to enumerate simple paths and independently sums their \((length,time)\) vectors. The resulting nondominated set is the oracle for \texttt{pareto\_astar}.
+
+\begin{lstlisting}[language=Python]
+for path in nx.all_simple_edge_paths(graph, source, target):
+    costs.add(tuple(sum(graph[u][v][k][w] for u,v,k in path)
+                    for w in ('length', 'time')))
+\end{lstlisting}
+
+\subsubsection{Edge Cases}
+Tests cover source equal to destination, no path, inconsistent heuristics requiring reopening, overestimating heuristics in safe mode, negative/infinite/NaN edge weights, missing source nodes, and 30 random directed graphs using seed 20261105.
+
+\subsubsection{End-to-End Dynamic-Heuristic CLI Test}
+The test runs the CLI on the same coordinate pair in static and dynamic modes, writes both results to a temporary directory, and verifies equal route costs and that dynamic mode expands at least as many nodes as static mode.
+
+\begin{lstlisting}[language=Python]
+assert math.isclose(dynamic['cost'], static['cost'], ...)
+assert dynamic['expanded'] >= static['expanded']
+\end{lstlisting}
+
+\subsubsection{Test Results}
+\begin{table}[H]
+\centering
+\caption{Test summary}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{7cm}X}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrow
+Status & PASS \\
+Algorithm checks & 214 \\
+Real OSM network checks & 20 \\
+Random graphs & 30 \\
+Random seed & 20261105 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Experimental Results on OSM Data}
+
+\subsubsection{Test Coordinates and Snap Results}
+\begin{table}[H]
+\centering
+\caption{OSM coordinate snapping}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{6cm}X}
+\toprow
+\textbf{Information} & \textbf{Value} \\
+\midrow
+Input source & (10.7765, 106.6925) \\
+Input destination & (10.7810, 106.7040) \\
+Nearest source node & 8359904042 \\
+Nearest destination node & 7529106312 \\
+Source snapping distance & 30.781147~m \\
+Destination snapping distance & 68.866776~m \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+These distances are from the input coordinates to the nearest graph nodes, they are not included in route costs.
+
+\subsubsection{Scalar A*}
+\begin{table}[H]
+\centering
+\caption{Scalar A* result}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{6cm}X}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrow
+Route length & 2263.699423~m \\
+Expanded nodes & 1529 \\
+Source node & 8359904042 \\
+Destination node & 7529106312 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{Images/image1.png}
+\caption{Scalar A* route}
+\end{figure}
+
+\subsubsection{Vector A* Pareto Front}
+\begin{table}[H]
+\centering
+\caption{Vector A* Pareto front}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}X>{\centering\arraybackslash}X>{\raggedright\arraybackslash}p{3cm}}
+\toprule
+\textbf{Distance (m)} & \textbf{Estimated time (s)} & \textbf{Notes} \\
+\midrow
+2263.699423 & 249.064507 & Shortest \\
+2267.492325 & 231.601050 & More balanced \\
+2288.634458 & 226.219519 & Fastest \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The three vectors are mutually nondominated. The shortest route does not have the lowest estimated travel time. The vector run expanded 6,548 labels and generated 6,658 labels.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.82\textwidth]{Images/image2.png}
+\caption{Vector A* Pareto routes}
+\end{figure}
+
+\subsubsection{Experimental Platforms and Cross-Machine Benchmark}
+Three systems were used for the experiments. The assignment requires at least as many shared-memory platforms as group members, and these records document three platforms. The program is sequential, so measurements compare execution time across machines and are not parallel speedup results.
+
+\begin{table}[H]
+\centering
+\caption{Experimental platforms}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3cm}XXX}
+\toprule
+\textbf{Specification} & \textbf{Machine 1} & \textbf{Machine 2} & \textbf{Machine 3} \\
+\midrow
+Operating system & Windows 10 (19045) & Windows 10 (19045) & Windows 11 (26300) \\
+Processor & Intel i5-11400H & Intel i5-12400 & Intel i7-13650HX \\
+Logical processors & 12 & 12 & 20 \\
+Memory & 15.78~GB & 15.68~GB & 23.71~GB \\
+Python & 3.12.3 & 3.15.0 & 3.13.6 \\
+Packages & NX 3.7, MPL 3.11.2 & NX 3.7, MPL 3.11.2 & NX 3.7, MPL 3.10.1 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Benchmark results are arithmetic means of five runs on the same OSM data and source-destination pair.
+
+\begin{table}[H]
+\centering
+\caption{Cross-machine benchmark}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4cm}YY}
+\toprule
+\textbf{Platform} & \textbf{Scalar A* average (s)} & \textbf{Vector A* average (s)} \\
+\midrow
+Machine 1 & 3.582231 & 3.587423 \\
+Machine 2 & 2.775385 & 2.879740 \\
+Machine 3 & 2.505954 & 2.523902 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Limitations and Future Work}
+\begin{itemize}
+    \item The snapshot covers only District 1, not all of Ho Chi Minh City.
+    \item Coordinates are snapped to nodes, edges are not interpolated and snapping distances are excluded from route costs.
+    \item The static speed model does not account for congestion, traffic lights, turn delays, or turn restrictions.
+    \item Travel time is an estimate, not a real-time traffic ETA.
+    \item Heuristic noise is not calibrated from real-world observations.
+    \item Dynamic mode recomputes all OPEN priorities and can be expensive.
+    \item The Pareto set can grow substantially on larger networks.
+\end{itemize}
+
+\subsection{Conclusion}
+
+The program implements two sequential A* modes: scalar A* for distance minimization and vector A* for the distance-time Pareto front. It uses a directed multigraph, supports label updates and reopening, and provides dynamic and uncertain heuristic modes.
+
+Correctness is validated using Dijkstra, exhaustive enumeration on small graphs, route validation, 30 random graphs, and 20 node pairs on the OSM network. Experimental results are saved as JSON and illustrated with scalar and vector route figures.
+
+The route length of 2,263.699423~m and the three Pareto vectors were obtained from the current OSM snapshot. They do not establish an optimal route for the entire city of Ho Chi Minh City, and travel times are estimates based on the speed model.

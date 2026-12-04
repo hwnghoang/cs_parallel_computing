@@ -1,0 +1,435 @@
+\section{The A* Algorithm in the Parallel World}
+
+\subsection{Executive Summary}
+This part merges the sequential A* algorithm of Exercise~1 with the concurrent sorted list of Exercise~2 into a parallel A* algorithm in C++20. It runs on the whole drivable road network of Ho Chi Minh City (296,145 nodes, 598,793 directed edges), using the same OpenStreetMap loader as Exercise~1.
+
+\begin{itemize}
+    \item Two sequential versions (binary heap, sorted list) and six parallel versions that differ only in the OPEN list: coarse-grained locking with three different locks, optimistic, lazy, and sharded sorted lists.
+    \item Scalar cost (length) with static, uncertain, and dynamic heuristics, and vector cost (length, time) with a Pareto front.
+    \item Results are exact: every version returns the optimal route (or the full Pareto front) for every thread count and every heuristic, because termination does not depend on the order of the queue.
+    \item Correctness is checked against Bellman-Ford and brute-force enumeration (about 3.58 million checks), ThreadSanitizer, and a mutation test that shows the tests detect real concurrency bugs.
+    \item On a 16-thread Intel i5-13400F, the sharded version is 1.7$\times$ faster than the sequential heap on the road network as it is, and 5.9$\times$ faster when the heuristic is expensive. Coarse-grained locking does not scale.
+\end{itemize}
+
+The source code is in the \texttt{A2\_Ex3\_Parallel\_AStar} directory.
+
+\subsection{Requirements and Scope}
+\begin{table}[H]
+\centering
+\caption{Requirements of Exercise 3 and their implementation}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm}X}
+\toprule
+\textbf{Requirement} & \textbf{Implementation} \\
+\midrow
+Adapt the sequential A* and the concurrent sorted list so that they can be merged & Priority entries with duplicates, \texttt{pop\_min}, lazy decrease-key, atomic labels, a termination counter, and a bound-based stopping rule (Section~\ref{sec:ex3-adapt}). \\
+Test the correctness of parallel A* & Independent oracles, path re-validation, ThreadSanitizer, mutation test (Section~\ref{sec:ex3-tests}). \\
+Performance and scalability study of all sequential and parallel versions & 8 versions $\times$ 1--16 threads, four experiments; execution time, search overhead, and route quality (Section~\ref{sec:ex3-perf}). \\
+Exponential backoff & A spin lock with and without backoff, compared in the coarse list; backoff also used for retries and idle threads. \\
+Dynamic, uncertain, and vector heuristics of Exercise~1 & All supported in parallel. Dynamic heuristic for scalar cost only. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Road Network and Data}
+\subsubsection{Ho Chi Minh City Network}
+Exercise~1 uses a District~1 snapshot with about 3,000 nodes. A single A* query on it takes about one millisecond, which is too little work to study parallelism. Therefore the drivable network of the whole city was downloaded from the Overpass API (30 November 2026), with the same road types as Exercise~1, in the bounding box latitude 10.700--10.880 and longitude 106.600--106.830.
+
+The file is parsed by the \texttt{load\_osm} function of Exercise~1, so both parts use the same graph model (directed multigraph, one-way rules, speed per road type). The script \texttt{export\_graph.py} then keeps the largest strongly connected component, so that every pair of nodes is connected, and writes a compact text file for the C++ program.
+
+\begin{table}[H]
+\centering
+\caption{Graphs used in Exercise 3}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5cm}YY}
+\toprule
+\textbf{Information} & \textbf{District 1} & \textbf{Ho Chi Minh City} \\
+\midrow
+Nodes (largest strongly connected component) & 2,833 & 296,145 \\
+Directed edges & 4,747 & 598,793 \\
+Nodes removed (not strongly connected) & 236 & 16,969 \\
+Maximum speed in the data & 16.7~m/s & 33.3~m/s \\
+Used for & tests, comparison with Exercise~1 & tests, benchmarks \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Integer Weights}
+Edge lengths and times are stored as integers in millimetres and milliseconds, rounded \emph{up}. The heuristic is rounded \emph{down}. Rounding in opposite directions keeps the heuristic admissible. Integer sums do not depend on the order of the additions, which differs between threads, so results of different versions can be compared with exact equality.
+
+The script \texttt{check\_export.py} compares the exported District~1 graph with Exercise~1's \texttt{scalar\_astar}: for 51 node pairs, the integer route cost exceeds Exercise~1's cost by at most 1~mm per edge, as expected from the rounding.
+
+\subsection{Why the Direct Merge Fails, and the Adaptations}
+\label{sec:ex3-adapt}
+The concurrent set of Exercise~2 cannot simply replace the heap of Exercise~1. Table~\ref{tab:ex3-adapt} lists the problems and the changes made.
+
+\begin{table}[H]
+\centering
+\caption{Problems of the direct merge and the adaptations}
+\label{tab:ex3-adapt}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{6.2cm}X}
+\toprule
+\textbf{Problem} & \textbf{Adaptation} \\
+\midrow
+A set rejects equal keys, but two OPEN entries may have the same $f$. & Entries are ordered by $(f, \textit{tie})$; duplicates are allowed. \\
+The set has no ``remove the smallest'' operation. & \texttt{pop\_min} finds and removes the first entry in one operation. \\
+When $g$ improves, the key of an entry must change. & No decrease-key: a new entry is pushed, and the outdated one is skipped when popped. \\
+The cost and the parent of a node are two variables; another thread can read them half-updated. & Both are stored in one immutable \emph{label}; one compare-and-swap (CAS) on a pointer publishes it. \\
+An empty OPEN list no longer means that the search is finished: another thread may be about to push. & A counter of pending entries (Section~\ref{sec:ex3-termination}). \\
+The first target popped may not be optimal: a better path may be in another thread's hands. & The best route cost is kept as a bound; entries that cannot beat it are skipped, and the search never stops on them. \\
+Nodes are expanded out of order, so a ``closed'' node can still improve. & No CLOSED set; an improved node is pushed again. \\
+Threads traverse the list without locks while others remove nodes. & Removed list nodes are freed only after the query, which also rules out the ABA problem. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Integer keys also fix a problem of the priority list of Exercise~2: its comparison uses an epsilon, so ``equal'' is not transitive and the list order is not well defined.
+
+\subsection{Concurrent OPEN Lists}
+All OPEN lists implement the same interface: \texttt{push(entry)} and \texttt{pop\_min(entry)}, which returns false when it finds nothing.
+
+\begin{lstlisting}[language=C++,caption={Entry and order}]
+struct Entry {
+    Cost f, tie;        // priority; integer costs give a strict weak order
+    Label* label;       // the path this entry stands for
+    unsigned epoch;     // time step of f (dynamic heuristic)
+};
+inline bool before(const Entry& a, const Entry& b) {
+    return a.f != b.f ? a.f < b.f : a.tie < b.tie;
+}
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{OPEN list versions}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{3cm}>{\raggedright\arraybackslash}p{4.2cm}X}
+\toprule
+\textrm{\textbf{Name}} & \textbf{Origin} & \textbf{Behaviour of \texttt{pop\_min}} \\
+\midrow
+heap & sequential baseline & exact; $O(\log n)$ push \\
+list & sequential sorted list & exact; $O(n)$ push \\
+coarse-mutex & Exercise~2, coarse & one \texttt{std::mutex} around every call; exact \\
+coarse-ttas & Exercise~2, coarse & test-and-test-and-set spin lock; exact \\
+coarse-backoff & Exercise~2, coarse & spin lock with exponential backoff; exact \\
+optimistic & Exercise~2, optimistic & traverse without locks, lock two nodes, validate by traversing again; exact \\
+lazy & lecture's lazy scheme & take a node logically, unlink it later; approximate minimum \\
+sharded & MultiQueue idea & $4 \times$ threads short lists, one lock each; approximate minimum \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Lazy List}
+In the lazy list, \texttt{pop\_min} walks from the head and takes the first node that is not yet taken. An atomic exchange on the \texttt{taken} flag decides which thread wins it. Unlinking taken nodes is deferred: whoever obtains the head's lock removes the taken prefix. A push locks only the predecessor and checks that it is still linked. It may insert after a taken node, because that node is still reachable.
+
+\begin{lstlisting}[language=C++,caption={Lazy list: pop\_min}]
+bool pop_min(Entry& out, int) {
+    for (Node* node = head_.next; node != &tail_; node = node->next) {
+        if (node->taken.load()) continue;
+        if (node->taken.exchange(true)) continue;  // another thread won it
+        out = node->entry;
+        clean_front();  // unlink taken nodes at the front, if the head lock is free
+        return true;
+    }
+    return false;
+}
+\end{lstlisting}
+
+An entry pushed behind the scan position is missed by that scan, so this \texttt{pop\_min} is not linearizable as a priority queue. Parallel A* tolerates this, because its result does not depend on the order of the pops (Section~\ref{sec:ex3-proof}).
+
+\subsubsection{Sharded List}
+A push goes to a random shard. A pop looks at two random shards and takes from the one with the smaller minimum, which is kept in an atomic variable readable without the lock. If both look empty, the pop checks every shard. The lists are shorter, so inserts are faster, and threads rarely contend for the same lock.
+
+\subsubsection{Locks and Exponential Backoff}
+The spin lock waits $1, 2, 4, \dots, 1024$ \texttt{PAUSE} instructions between attempts, and then also yields to the operating system so that a preempted lock holder can run. The same backoff is used when an optimistic or lazy operation must retry, and by idle threads. The priority list of Exercise~2 used \texttt{sleep\_for} with microseconds, but on Windows such a sleep can take a millisecond or more, so it was not reused.
+
+\subsection{Parallel A*}
+\subsubsection{Labels Published by Compare-and-Swap}
+A label is one path to a node: its last edge, its costs, and a pointer to the previous label. A label never changes after it is published. For each node, an atomic pointer \texttt{best[node]} holds the best label known. A thread that finds a shorter path publishes it with a CAS loop:
+
+\begin{lstlisting}[language=C++,caption={Publishing a better path}]
+Label* v = new_label(u, edge);           // cost and parent, filled before publishing
+bool improved = true;
+while (improved && !best[edge.to].compare_exchange_weak(old, v))
+    improved = !old || v->length < old->length;  // old = label published meanwhile
+if (improved) {
+    if (edge.to == target) lower(bound, v->length);  // atomic minimum
+    pending.add();
+    open.push({v->length + h, h, v, epoch}, tid);
+}
+\end{lstlisting}
+
+When a popped entry's label is no longer \texttt{best[node]}, the entry is outdated and is skipped.
+
+\subsubsection{Termination}
+\label{sec:ex3-termination}
+Each thread repeats: pop an entry and process it; if nothing was popped, stop when the pending counter is zero, otherwise back off and retry. The counter is incremented before every push and decremented after an entry has been processed, that is, after its children were counted. It is therefore zero only when OPEN is empty and no thread is processing an entry, so nobody can push again.
+
+\subsubsection{Bound and Skipping}
+The variable \texttt{bound} holds the cost of the best route found so far. An entry is skipped when its lower bound is not smaller than \texttt{bound}. With an admissible heuristic, the lower bound is $f = g + h$. With the uncertain heuristic, which may overestimate, only $g$ can be used. This is valid for any heuristic because edge weights are not negative.
+
+\subsubsection{Dynamic Heuristic}
+The heuristic changes every 1,024 expansions (the epoch), following the speed profile of the reference notebook of the course; every version stays admissible. Each entry stores the epoch of its $f$. When an entry is popped and the heuristic has grown since then, it is pushed again with the new $f$. Because every version of $h$ is admissible, an old $f$ is still a valid lower bound. Exercise~1 instead recomputes the whole OPEN list before every expansion, which in parallel would require locking the whole list.
+
+\subsubsection{Vector Cost}
+Each node keeps a set of nondominated labels instead of one best label. Checking dominance and inserting must happen as one atomic step, so each node's set is protected by its own small spin lock instead of a single CAS. A label is skipped if it was dominated at its node, or if its $g + h$ is already dominated by a route at the target. The order of OPEN is lexicographic: length first, then time.
+
+\subsubsection{Correctness Argument}
+\label{sec:ex3-proof}
+\begin{itemize}
+    \item \textbf{Optimality.} Consider an optimal path. While its cost is not yet in \texttt{bound}, some node on it holds its optimal $g$, and the entry for that label is in OPEN or being processed. Its $f$ is at most the optimum, which is smaller than \texttt{bound}, so it is never skipped. Processing it moves the argument one node further along the path. Hence the pending counter cannot reach zero before the optimum is found. The argument never uses the order of the pops, so it also holds for the lazy and sharded lists. With the uncertain heuristic, replace $f$ by $g$.
+    \item \textbf{Valid routes.} Labels point to their parent label, not to a parent node, and never change. Following the parents gives exactly the path whose cost was added up.
+    \item \textbf{Role of the counter.} The counter is needed for speed, not for correctness. A thread that leaves early cannot lose work: the thread that pushed an entry pops again later. But without the counter, all threads but one would leave at the start, when OPEN holds a single entry. The mutation test confirms this (Table~\ref{tab:ex3-mutants}).
+\end{itemize}
+
+\subsubsection{First-Goal Stop}
+For the quality study, every version can also stop as soon as the target is popped, as in the textbook algorithm. With a consistent heuristic and an exact queue this is optimal sequentially, but not in parallel or with a relaxed queue (Section~\ref{sec:ex3-quality}).
+
+\subsection{Correctness Testing}
+\label{sec:ex3-tests}
+\subsubsection{Test Program}
+\texttt{test\_astar.cpp} uses oracles that share no code with A*: Bellman-Ford for scalar cost, and enumeration of all simple paths for the Pareto front. Every returned route is walked again: consecutive edges must connect, it must end at the target, and the edge weights must add up to the reported cost.
+
+\begin{table}[H]
+\centering
+\caption{Correctness tests}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.3cm}X}
+\toprule
+\textbf{Test} & \textbf{What is checked} \\
+\midrow
+OPEN list order & 500 entries with many duplicates come out in order (except sharded) and none is lost. \\
+OPEN list stress & 1--16 threads push and pop concurrently; every entry must be popped exactly once. \\
+Scalar A*, random graphs & 100 graphs with 2--60 nodes, including unreachable targets and source $=$ target; 4 heuristics; every list with 1, 2, 4, 8, 16 threads; compared with Bellman-Ford. \\
+First-goal stop & Routes are valid and never shorter than optimal; how often they are longer is reported. \\
+Vector A* & 50 small graphs against brute force; 10 larger graphs against the sequential result. \\
+Road networks & District~1 (20 pairs, all versions and thread counts) and Ho Chi Minh City (2 pairs, 8 threads) against Bellman-Ford. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Result on Linux (GCC 15.3): ALL PASS, 3,580,328 checks. The benchmark program additionally checks every exact result against the sequential heap result.
+
+\subsubsection{ThreadSanitizer}
+Passing tests cannot prove the absence of data races, so the whole test program was also built with \texttt{-fsanitize=thread} and run on District~1. ThreadSanitizer reported no data race.
+
+\subsubsection{Mutation Test}
+To check that the tests can detect concurrency bugs, \texttt{mutation\_test.sh} inserts one bug at a time into a copy of the code and runs the tests.
+
+\begin{table}[H]
+\centering
+\caption{Mutation test}
+\label{tab:ex3-mutants}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.9cm}X>{\raggedright\arraybackslash}p{3.3cm}}
+\toprule
+\textrm{\textbf{Mutant}} & \textbf{Injected bug} & \textbf{Result} \\
+\midrow
+no-validate & optimistic list does not validate & caught: entry popped twice \\
+lazy-no-check & lazy push does not check its predecessor & caught: entry popped twice \\
+lazy-no-unlinked & lazy push ignores the unlinked flag & caught: entry popped twice \\
+lazy-double-take & lazy pop takes a node without an atomic exchange & caught: entry popped twice \\
+coarse-no-lock & coarse push without the lock & caught: hang \\
+store-not-cas & label published by a plain store & caught: wrong cost \\
+cas-keeps-worse & CAS replaces a better label by a worse one & caught: wrong cost \\
+stop-at-first-goal & stop when the target is first reached & caught: wrong cost \\
+prune-inadmissible & skip with $f$ although $h$ may overestimate & caught: wrong cost \\
+pareto-no-lock & no lock around a node's label set & caught: crash \\
+pareto-scalar-prune & dominance on length only & caught: wrong front \\
+no-pending & threads leave when OPEN looks empty & survives (speed only) \\
+done-too-early & counter decremented before processing & survives (speed only) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+All 11 mutants that break correctness are caught. The 2 survivors only make the search slower, as explained in Section~\ref{sec:ex3-proof}.
+
+\subsection{Performance and Scalability Study}
+\label{sec:ex3-perf}
+\subsubsection{Experimental Setup}
+\begin{table}[H]
+\centering
+\caption{Platform used for Exercise 3}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4.5cm}X}
+\toprule
+\textbf{Specification} & \textbf{Value} \\
+\midrow
+Processor & Intel Core i5-13400F, 6 performance + 4 efficiency cores, 16 hardware threads \\
+Memory & 64~GB \\
+Operating system & Linux (Docker, WSL2) on Windows 11 \\
+Compiler & GCC 15.3, \texttt{-O2} \\
+Thread counts & 1, 2, 4, 8, 16 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% TODO: add the platforms of the other members after they run run_all.sh (see HUONG_DAN.md).
+
+The programs ran in Linux because Windows Smart App Control on this machine blocks newly compiled executables. Each experiment uses 5 random source--target pairs (12--18~km apart in a straight line; 3--5~km for vector cost) and 3 repetitions. A pair's time is the median of its repetitions; a table value is the mean over the pairs. Times include allocating per-query arrays and starting the threads.
+
+\begin{table}[H]
+\centering
+\caption{Experiments}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{2cm}X}
+\toprule
+\textrm{\textbf{Name}} & \textbf{Question} \\
+\midrow
+cheap & Does parallel A* pay off on the road network as it is? \\
+costly & And when the heuristic is expensive (computed 100 times)? The reference notebook has such a heuristic: a full shortest-path search per call. \\
+quality & How far from optimal is the first-goal stop, for static, uncertain, and dynamic heuristics? \\
+pareto & The same scaling question for vector cost. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Execution Time}
+\begin{table}[H]
+\centering
+\caption{Experiment \texttt{cheap}: time in ms (sequential heap 11.1~ms, sorted list 43.6~ms)}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.3cm}YYYYY}
+\toprule
+\textrm{\textbf{OPEN list}} & \textbf{1 thr} & \textbf{2 thr} & \textbf{4 thr} & \textbf{8 thr} & \textbf{16 thr} \\
+\midrow
+coarse-mutex & 46.6 & 176.7 & 166.1 & 209.2 & 251.9 \\
+coarse-ttas & 48.0 & 70.0 & 75.5 & 82.9 & 95.0 \\
+coarse-backoff & 47.4 & 50.3 & 56.0 & 66.0 & 114.1 \\
+optimistic & 101.3 & 69.3 & 42.3 & 31.4 & 31.9 \\
+lazy & 59.0 & 42.6 & 26.7 & 19.8 & 19.0 \\
+sharded & 20.2 & 15.3 & 9.1 & 6.7 & \textbf{6.5} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Experiment \texttt{costly}: time in ms (sequential heap 97.9~ms, sorted list 129.7~ms)}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.3cm}YYYYY}
+\toprule
+\textrm{\textbf{OPEN list}} & \textbf{1 thr} & \textbf{2 thr} & \textbf{4 thr} & \textbf{8 thr} & \textbf{16 thr} \\
+\midrow
+coarse-mutex & 130.1 & 342.3 & 289.5 & 286.6 & 309.2 \\
+coarse-ttas & 130.6 & 94.0 & 81.4 & 85.3 & 103.1 \\
+coarse-backoff & 130.7 & 98.2 & 97.2 & 100.4 & 132.3 \\
+optimistic & 185.7 & 108.9 & 62.6 & 41.8 & 36.7 \\
+lazy & 145.5 & 87.2 & 47.0 & 31.5 & 24.2 \\
+sharded & 103.2 & 57.2 & 29.6 & 18.7 & \textbf{16.6} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Experiment \texttt{pareto}: time in ms (sequential heap 29.4~ms, sorted list 200.8~ms)}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{3.3cm}YYYYY}
+\toprule
+\textrm{\textbf{OPEN list}} & \textbf{1 thr} & \textbf{2 thr} & \textbf{4 thr} & \textbf{8 thr} & \textbf{16 thr} \\
+\midrow
+coarse-mutex & 205.2 & 579.8 & 591.2 & 640.6 & 683.0 \\
+coarse-ttas & 202.7 & 230.7 & 242.3 & 261.5 & 311.3 \\
+coarse-backoff & 193.6 & 214.4 & 225.6 & 249.0 & 343.8 \\
+optimistic & 388.0 & 225.0 & 134.0 & 86.5 & 88.4 \\
+lazy & 214.6 & 140.3 & 80.9 & 51.0 & 39.3 \\
+sharded & 60.5 & 40.1 & 24.3 & \textbf{18.9} & 22.3 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{Images/ex3_cheap.png}
+\caption{Speedup over the sequential heap, experiment \texttt{cheap}}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{Images/ex3_costly.png}
+\caption{Speedup over the sequential heap, experiment \texttt{costly}}
+\end{figure}
+
+\subsubsection{Search Overhead}
+A relaxed queue may hand out entries that sequential A* would never expand. Table~\ref{tab:ex3-overhead} shows the number of expansions relative to the sequential heap (61,930 expansions on average for the scalar experiments).
+
+\begin{table}[H]
+\centering
+\caption{Expansions relative to the sequential heap, 16 threads}
+\label{tab:ex3-overhead}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{4cm}YYY}
+\toprule
+\textbf{OPEN list} & \textbf{cheap} & \textbf{costly} & \textbf{pareto} \\
+\midrow
+coarse (all three locks) & 1.00--1.01 & 1.00--1.01 & 1.00 \\
+optimistic & 1.01 & 1.01 & 1.00 \\
+lazy & 1.10 & 1.02 & 1.01 \\
+sharded & 1.06 & 1.14 & 1.02 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Quality of Outcomes}
+\label{sec:ex3-quality}
+\begin{table}[H]
+\centering
+\caption{Route quality, 16 threads, 15 runs per row (excess = route length / optimal length $- 1$)}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{1.8cm}>{\raggedright\arraybackslash}p{1.9cm}X>{\centering\arraybackslash}p{2.2cm}}
+\toprule
+\textbf{Heuristic} & \textbf{Stop} & \textbf{Optimal routes} & \textbf{Worst excess} \\
+\midrow
+any & exact & 15/15 for every version & 0 \\
+static & first goal & 15/15 sequential, coarse, optimistic; 12/15 lazy; 13/15 sharded & +0.20\% \\
+uncertain & first goal & 6/15, already sequentially & +1.33\% \\
+dynamic & first goal & 10--15/15 for the parallel versions & +0.28\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Being exact has a price when the heuristic is uncertain: only $g$ can be used for skipping, and the sequential heap needs 77.2~ms instead of 14.2~ms with the first-goal stop. The sharded version with 16 threads reduces this to 31.5~ms (2.5$\times$). With the dynamic heuristic, the sharded version is 3.7$\times$ faster than the sequential heap (11.4 vs 41.8~ms).
+
+\subsubsection{Discussion}
+\begin{enumerate}
+    \item \textbf{The sorted list is the bottleneck.} Inserting into a sorted list is $O(n)$, so even sequentially it is 4$\times$ slower than a heap on \texttt{cheap}. Every version built on one exact list starts far behind the sequential heap, which is the fair baseline.
+    \item \textbf{Coarse-grained locking does not scale}, whatever the lock. With \texttt{std::mutex}, going from 1 to 2 threads makes it 3.8$\times$ slower, because waiting threads are put to sleep and woken by the operating system. Spin locks lose less. On \texttt{cheap}, backoff beats plain spinning up to 8 threads (66 vs 83~ms) but waits too long at 16 (114 vs 95~ms).
+    \item \textbf{Optimistic scales} (101 to 32~ms) although each validation traverses the list again: the traversals run in parallel and only the head is contended.
+    \item \textbf{Lazy is faster than optimistic}: it never traverses twice, and \texttt{pop\_min} does not wait for a lock. It pays with up to 10\% extra expansions.
+    \item \textbf{Sharded is the only version faster than the sequential heap} on the road network as it is: lists are shorter and threads rarely meet. Its extra expansions stay between 6\% and 14\%.
+    \item \textbf{Granularity decides.} The same code reaches 1.7$\times$ when an expansion is cheap and 5.9$\times$ when it is expensive. Short searches (4--7~ms) gain only 1.1--1.9$\times$: starting the threads and the narrow beginning of the search, when OPEN holds only a few entries, take a large share.
+    \item \textbf{Beyond 8 threads the gain is small.} The processor has 6 performance cores; additional threads share a core (hyper-threading) or run on the slower efficiency cores.
+\end{enumerate}
+
+\subsection{Running the Program}
+From the \texttt{A2\_Ex3\_Parallel\_AStar} directory, one command builds the programs, records the platform, runs the tests and all benchmarks, and creates the tables and figures:
+\begin{lstlisting}[language=bash]
+./run_all.sh platform1_name     # results in results/platform1_name/
+\end{lstlisting}
+It needs a C++20 compiler (GCC 11 or later); \texttt{matplotlib} is optional. On Windows, Docker can be used instead of MSYS2 (\texttt{HUONG\_DAN.md}):
+\begin{lstlisting}[language=bash]
+docker run --rm -v "${PWD}:/work" -w /work gcc:15 bash -c "apt-get update -qq && apt-get install -y -qq python3-matplotlib > /dev/null && bash run_all.sh platform1_name"
+\end{lstlisting}
+
+\begin{table}[H]
+\centering
+\caption{Files}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{4.3cm}X}
+\toprule
+\textrm{\textbf{File}} & \textbf{Content} \\
+\midrow
+graph.hpp & graph in compressed form, heuristics \\
+locks.hpp & spin lock, exponential backoff \\
+open\_lists.hpp & the eight OPEN lists \\
+astar.hpp, pareto.hpp & sequential and parallel A*, scalar and vector cost \\
+test\_astar.cpp & correctness tests \\
+mutation\_test.sh & mutation test \\
+bench\_astar.cpp, summarize.py & benchmarks, tables, figures \\
+export\_graph.py, check\_export.py & graph export from Exercise~1's loader, and its check \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Limitations and Future Work}
+\begin{itemize}
+    \item The study so far covers one platform, inside a virtual machine, with 5 source--target pairs.
+    \item The sorted list remains $O(n)$ per insertion; a concurrent skip list or a relaxed heap would remove this bottleneck.
+    \item Nodes removed from the lazy and optimistic lists are freed only after a query; a long-running service would need safe memory reclamation such as hazard pointers or epochs.
+    \item The dynamic heuristic is implemented for scalar cost only.
+    \item The expensive heuristic of the \texttt{costly} experiment is simulated by repeating the distance computation.
+    \item Other techniques of Exercise~4 (contraction hierarchies, landmarks) were not applied.
+\end{itemize}
+
+\subsection{Conclusion}
+Merging A* with a concurrent sorted list requires changes on both sides: the list must become a priority queue that allows duplicates and removes its minimum atomically, and A* must publish labels atomically, detect termination with a counter, and stop on a bound instead of on the first target. With these changes, every version is exact regardless of the order in which the queue hands out entries.
+
+The experiments show that the synchronization scheme matters more than the number of threads. A coarse-grained lock serializes the search, while the lazy and sharded lists scale. Only the sharded list beats a sequential heap on the city's road network: 1.7$\times$ with a cheap heuristic and 5.9$\times$ with an expensive one.

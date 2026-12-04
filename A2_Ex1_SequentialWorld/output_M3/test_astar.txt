@@ -1,0 +1,8 @@
+{
+  "status": "PASS",
+  "tested_module": "astar",
+  "algorithm_checks": 213,
+  "real_network_checks": 20,
+  "random_seed": 20261105,
+  "random_graphs": 30
+}

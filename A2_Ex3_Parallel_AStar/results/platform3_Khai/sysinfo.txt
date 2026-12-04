@@ -1,0 +1,14 @@
+name: platform3_Khai
+date: Fri Dec  4 14:27:09 UTC 2026
+uname: Linux 6.6.87.2-microsoft-standard-WSL2 x86_64
+CPU(s):                               20
+Model name:                           13th Gen Intel(R) Core(TM) i7-13650HX
+Thread(s) per core:                   2
+Core(s) per socket:                   10
+Hypervisor vendor:                    Microsoft
+L1d cache:                            480 KiB (10 instances)
+L1i cache:                            320 KiB (10 instances)
+L2 cache:                             12.5 MiB (10 instances)
+L3 cache:                             24 MiB (1 instance)
+Vulnerability L1tf:                   Not affected
+compiler: g++ (GCC) 15.3.0

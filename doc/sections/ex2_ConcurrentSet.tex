@@ -1,0 +1,376 @@
+\section{Concurrent Sorted Set}
+
+\subsection{Executive Summary}
+This report compares two C++17 implementations of a sorted linked-list set: coarse-grained locking and optimistic synchronization. Both provide \texttt{add}, \texttt{remove}, and \texttt{contains}.
+
+\begin{itemize}
+    \item Coarse-grained locking protects the whole list with one mutex. Optimistic synchronization locks and validates only adjacent nodes.
+    \item The optimistic list retains removed nodes until destruction to avoid use-after-free.
+    \item Both versions passed five correctness checks. A separate Linux ThreadSanitizer run found no data races in ten stress runs per version.
+    \item On Platform 2, the optimistic list reached 4.76$\times$ the coarse-list throughput at 12 threads for the read-heavy workload, but was slower with one thread.
+\end{itemize}
+
+The implementation and test harness are in \texttt{A2\_2\_Concurrent}. Results from three platforms are labelled Platform 1, Platform 2, and Platform 3.
+
+\subsection{Requirements and Scope}
+\begin{table}[H]
+\centering
+\caption{Requirements and implementation scope}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm}X}
+\toprule
+\textbf{Requirement} & \textbf{Implementation} \\
+\midrow
+Concurrent sorted set & \texttt{CoarseGrainedList} and \texttt{OptimisticList} implement the shared \texttt{ConcurrentSet} interface. \\
+Set semantics & \texttt{add} rejects duplicate keys, \texttt{remove} reports whether a key existed, and \texttt{contains} reports membership. \\
+Thread safety & A single mutex protects the coarse list; the optimistic list uses atomic links, adjacent-node locks, validation, and retries. \\
+Correctness evaluation & Unit, disjoint-key, high-contention, invariant, progress, and separately-run ThreadSanitizer checks. \\
+Performance evaluation & Throughput measured at 1, 2, 4, 8, and 12 threads for three read/write mixes. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The set uses \texttt{INT\_MIN} and \texttt{INT\_MAX} as head and tail sentinels. These two integer values cannot be added as ordinary keys. The \texttt{to\_vector} and \texttt{size} helpers are intended to be called after worker threads have joined; they are not part of the concurrent operation contract.
+
+\subsection{Data Structure and Set Semantics}
+Each implementation is a singly linked list ordered by integer key. The head and tail sentinels simplify insertion and removal at the boundaries. A key appears at most once.
+
+\begin{table}[H]
+\centering
+\caption{Public set operations}
+\begin{tabularx}{\textwidth}{>{\ttfamily}p{3cm}X}
+\toprule
+\textrm{\textbf{Operation}} & \textbf{Result} \\
+\midrow
+add(key) & Inserts the key and returns \texttt{true}; returns \texttt{false} if it already exists or is a reserved sentinel value. \\
+remove(key) & Removes the key and returns \texttt{true}; returns \texttt{false} if it is absent or reserved. \\
+contains(key) & Returns whether the key is present; reserved sentinel values are never members. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Coarse-Grained Locking}
+\texttt{CoarseGrainedList} uses a single \texttt{std::mutex} for all operations. Each operation acquires the mutex, traverses the list to locate the key or insertion point, updates or reads the list, and releases the lock. Since no other operation can modify the list during this critical section, an unlinked node can be deleted immediately.
+
+\begin{lstlisting}[language=C++,caption={Coarse-grained insertion}]
+std::lock_guard<std::mutex> lock(mtx_);
+Node* pred = head_;
+Node* curr = pred->next;
+
+while (curr->key < key) {
+    pred = curr;
+    curr = curr->next;
+}
+if (curr->key == key) return false;
+pred->next = new Node(key, curr);
+return true;
+\end{lstlisting}
+
+For example, when adding 15 to \(\text{HEAD} \to 10 \to 20 \to \text{TAIL}\), the loop stops with \texttt{pred} at 10 and \texttt{curr} at 20:
+\begin{enumerate}
+    \item The lock guard excludes other operations until this call returns.
+    \item If \texttt{curr->key == key}, the key already exists and \texttt{add} returns \texttt{false}.
+    \item Otherwise, the code creates node 15 pointing to 20, then changes 10's link to point to 15.
+\end{enumerate}
+
+\texttt{std::lock\_guard} releases the mutex automatically, including on an early return. This keeps the code simple, but serializes all operations, even when threads access different keys.
+
+\texttt{remove} and \texttt{contains} use the same global lock and the same search for \texttt{pred} and \texttt{curr}. When \texttt{remove} finds the key, it connects the previous node to the next node and deletes the removed node:
+
+\begin{lstlisting}[language=C++,caption={Removing a node while holding the coarse lock}]
+if (curr->key == key) {
+    pred->next = curr->next;
+    delete curr;
+    return true;
+}
+return false;
+\end{lstlisting}
+
+Deleting immediately is safe because the mutex prevents another operation from using the list at the same time. \texttt{contains} also takes the lock, so readers are serialized too.
+
+Each operation searches in \(O(n)\) time. With one mutex, only one thread can search or update the list at a time.
+
+\subsection{Optimistic Synchronization}
+\texttt{OptimisticList} uses atomic \texttt{next} pointers. A thread searches without locks, then locks the adjacent nodes and validates that they are still connected before updating the list. Atomic pointers make individual link accesses safe, but do not make the whole search-and-update sequence atomic.
+
+\begin{lstlisting}[language=C++,caption={Optimistic insertion after validating the window}]
+std::unique_lock<std::mutex> lock_pred(pred->mtx);
+std::unique_lock<std::mutex> lock_curr(curr->mtx);
+
+if (validate(pred, curr)) {
+    if (curr->key == key) return false;
+    pred->next.store(new Node(key, curr),
+                     std::memory_order_release);
+    return true;
+}
+\end{lstlisting}
+
+\subsubsection{Insertion Procedure}
+\begin{enumerate}
+    \item The thread locks \texttt{pred} and \texttt{curr} in a consistent order to avoid deadlock.
+    \item \texttt{validate(pred, curr)} checks that the search result is still current.
+    \item If valid, the thread checks for a duplicate and updates the link. The release store makes the initialized node visible to threads that load the link with acquire ordering.
+    \item If validation fails, the thread unlocks both nodes and retries. \texttt{std::unique\_lock} also releases the locks automatically when the function returns.
+\end{enumerate}
+
+\subsubsection{Handling Concurrent Modifications}
+If Thread A sees 10 followed by 20 while searching for 15, Thread B could insert 12 before A gets the locks. Validation detects that 10 no longer points to 20, so A retries instead of overwriting B's update.
+
+\subsubsection{Validation Procedure}
+The validation function searches from the head to confirm that \texttt{pred} is still in the list, then checks that its next pointer is still \texttt{curr}:
+
+\begin{lstlisting}[language=C++,caption={Checking that the observed window is still current}]
+Node* node = head_;
+while (node != nullptr && node->key <= pred->key) {
+    if (node == pred) {
+        return pred->next.load(std::memory_order_acquire) == curr;
+    }
+    node = node->next.load(std::memory_order_acquire);
+}
+return false;
+\end{lstlisting}
+
+The function checks that \texttt{pred} is still in the list and that it still points to \texttt{curr}.
+
+\subsubsection{Removing and Finding a Key}
+\texttt{remove} follows the same search--lock--validate pattern as \texttt{add}. When the key is present, it bypasses the node by connecting its predecessor directly to its successor:
+
+\begin{lstlisting}[language=C++,caption={Unlinking a node in the optimistic list}]
+if (validate(pred, curr)) {
+    if (curr->key == key) {
+        Node* next_node = curr->next.load(std::memory_order_acquire);
+        pred->next.store(next_node, std::memory_order_release);
+        retire_node(curr);
+        return true;
+    }
+    return false;
+}
+\end{lstlisting}
+
+Removing 15 from \(\text{HEAD} \to 10 \to 15 \to 20\) changes 10's link to point to 20. If the validated current key differs from the requested key, the sorted order shows that the key is absent.
+
+\texttt{contains} uses the same locking and validation steps, then returns whether \texttt{curr->key == key}.
+
+\subsubsection{Memory Reclamation}
+Another thread may still hold a pointer to a node after it is unlinked. The optimistic list therefore keeps removed nodes in a retired-node vector and frees them in the destructor, after worker threads stop. This prevents use-after-free, but memory usage can grow until destruction. The implementation uses mutexes, so it is not lock-free.
+
+\subsubsection{Backoff and Progress}
+When validation fails, the thread releases its locks before retrying. It also waits for a small random time:
+
+\begin{lstlisting}[language=C++,caption={Randomized backoff after a conflict}]
+int limit = 1 << std::min(attempt, 6);
+std::uniform_int_distribution<int> dist(0, std::min(limit, 64));
+int delay = dist(rng);
+if (delay == 0) {
+    std::this_thread::yield();
+} else {
+    std::this_thread::sleep_for(std::chrono::microseconds(delay));
+}
+\end{lstlisting}
+
+The maximum delay grows from 1 to 64 microseconds and is randomized to reduce repeated collisions. A zero delay yields the thread. Backoff reduces retries but cannot guarantee that a thread will finish within a fixed time.
+
+\subsection{Correctness Testing}
+\texttt{test\_correctness-v2.py} compiles and tests both variants.
+
+\begin{table}[H]
+\centering
+\caption{Correctness checks and recorded result}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5.2cm}X}
+\toprule
+\textbf{Check} & \textbf{What is verified} \\
+\midrow
+Sequential functional test & Insert, duplicate rejection, lookup, removal, missing keys, sorted output, and final size. \\
+Disjoint-key concurrency & 8 threads perform 5,000 operations each on disjoint key sets; return values and final contents are compared with per-thread reference sets. \\
+High-contention conservation & 8 threads perform 10,000 operations each on a shared range of 50 keys; final size must equal initial size plus successful additions minus successful removals. \\
+List invariants & Final keys are strictly increasing and unique; \texttt{contains} agrees with the final snapshot. \\
+Progress under contention & 16 threads each perform 5,000 operations on a range of 10 keys and must complete within the test timeout. \\
+ThreadSanitizer & A separate Linux run reported zero data races in ten stress runs per implementation. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The harness skips ThreadSanitizer on Windows. A separate run on Platform 2 used Linux under WSL2/Docker.
+
+\subsection{Performance and Scalability}
+\subsubsection{Experimental Setup}
+Platform 2 uses an Intel Core i5-13400F with 16 logical processors, Linux under WSL2 on Windows 11, and GCC 15.3.0. The program was compiled with \texttt{-O2} and \texttt{-pthread}. Results from all three platforms are included; because the other hardware specifications are unavailable, comparisons focus on the coarse/optimistic ratio within each platform.
+
+\begin{table}[H]
+\centering
+\caption{Benchmark configuration}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{5cm}X}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrow
+Thread counts & 1, 2, 4, 8, 12 \\
+Key range & 100,000; initially populated with every other key (about 50,000 elements) \\
+Workloads & Read-heavy (80\% reads), balanced (50\% reads), write-heavy (10\% reads) \\
+Duration and repetitions & 350~ms per trial, 3 trials per data point \\
+Reported throughput & Mean operations per second across the three trials \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Workers choose random keys and perform \texttt{contains}, \texttt{add}, or \texttt{remove} according to the selected read/write ratio. Throughput also depends on list length because each operation traverses the list.
+
+\subsubsection{Read-Heavy Workload}
+\begin{table}[H]
+\centering
+\caption{Read-heavy workload: throughput in thousand operations per second}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
+\toprule
+\textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} & \textbf{Opt./Coarse} \\
+\midrow
+1 & 26.80 & 10.37 & 0.39$\times$ \\
+2 & 19.22 & 20.79 & 1.08$\times$ \\
+4 & 21.09 & 39.49 & 1.87$\times$ \\
+8 & 22.42 & 80.06 & 3.57$\times$ \\
+12 & 22.11 & 105.30 & 4.76$\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Balanced Workload}
+\begin{table}[H]
+\centering
+\caption{Balanced workload: throughput in thousand operations per second}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
+\toprule
+\textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} & \textbf{Opt./Coarse} \\
+\midrow
+1 & 28.54 & 10.76 & 0.38$\times$ \\
+2 & 20.64 & 20.38 & 0.99$\times$ \\
+4 & 20.35 & 39.05 & 1.92$\times$ \\
+8 & 20.34 & 72.38 & 3.56$\times$ \\
+12 & 21.49 & 88.92 & 4.14$\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Write-Heavy Workload}
+\begin{table}[H]
+\centering
+\caption{Write-heavy workload: throughput in thousand operations per second}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
+\toprule
+\textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} & \textbf{Opt./Coarse} \\
+\midrow
+1 & 26.62 & 9.81 & 0.37$\times$ \\
+2 & 20.42 & 18.71 & 0.92$\times$ \\
+4 & 20.04 & 27.32 & 1.36$\times$ \\
+8 & 18.31 & 63.61 & 3.47$\times$ \\
+12 & 20.31 & 80.44 & 3.96$\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Comparing the Set Benchmark Results}
+The table compares the optimistic-to-coarse throughput ratio at 12 threads. A value above \(1\) means the optimistic implementation completed more operations per second on that machine and workload.
+
+\begin{table}[H]
+\centering
+\caption{Set benchmark: optimistic/coarse throughput ratio at 12 threads}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3cm}YYY}
+\toprule
+\textbf{Platform} & \textbf{Read-heavy} & \textbf{Balanced} & \textbf{Write-heavy} \\
+\midrow
+Platform 1 & 3.05$\times$ & 3.35$\times$ & 2.92$\times$ \\
+Platform 2 & 4.76$\times$ & 4.14$\times$ & 3.96$\times$ \\
+Platform 3 & 3.94$\times$ & 3.43$\times$ & 3.74$\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Coarse-grained locking is faster at one thread on every platform. At 12 threads, optimistic synchronization is faster in all nine comparisons, by 2.92--4.76 times. On Platform 2, coarse throughput stays near 18,000--29,000 operations per second, while optimistic throughput increases with thread count. These results apply to the tested workloads and machines.
+
+\subsubsection{Benchmark Comparison}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{../A2_2_Concurrent/output_Khai_Lap/benchmark_comparison.png}
+\caption{Benchmark comparison on Platform 1: throughput and scaling for the three read/write workloads}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{../A2_2_Concurrent/output_M1/benchmark_comparison.png}
+\caption{Benchmark comparison on Platform 2: throughput and scaling for the three read/write workloads}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth]{../A2_2_Concurrent/output_TRANG-PC/benchmark_comparison.png}
+\caption{Benchmark comparison on Platform 3: throughput and scaling for the three read/write workloads}
+\end{figure}
+
+\subsection{Priority Open-List Adapter}
+The same sorted-list implementations also provide \texttt{CoarsePriorityOpenList} and \texttt{OptimisticPriorityOpenList}, which implement a \texttt{push} and \texttt{pop\_min} interface for priority entries. Entries are ordered by \(f\), then \(h\), then decreasing \(g\), then node ID. Each entry also carries a generation value so a caller can identify stale entries after a decrease-key update; the list itself does not remove or filter stale generations.
+
+The priority-list benchmark starts with 1,000 entries and runs equally likely push/pop operations for 1,000~ms per trial, with three trials at each thread count. Its recorded results are:
+
+\begin{table}[H]
+\centering
+\caption{Priority open-list throughput in million operations per second}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YY}
+\toprule
+\textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} \\
+\midrow
+1 & 28.21 & 9.87 \\
+2 & 5.25 & 7.04 \\
+4 & 5.02 & 4.86 \\
+8 & 4.05 & 3.24 \\
+12 & 3.02 & 2.36 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsubsection{Comparing the Priority Benchmark Results}
+The next table reports the optimistic/coarse throughput ratio at each thread count. A ratio above \(1\) means optimistic is faster for that measurement; a ratio below \(1\) means coarse is faster.
+
+\begin{table}[H]
+\centering
+\caption{Priority benchmark: optimistic/coarse throughput ratio}
+\begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
+\toprule
+\textbf{Threads} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
+\midrow
+1 & 0.14$\times$ & 0.35$\times$ & 0.42$\times$ \\
+2 & 0.21$\times$ & 1.34$\times$ & 0.59$\times$ \\
+4 & 0.13$\times$ & 0.97$\times$ & 0.29$\times$ \\
+8 & 0.13$\times$ & 0.80$\times$ & 0.28$\times$ \\
+12 & 0.12$\times$ & 0.78$\times$ & 0.26$\times$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+For this benchmark, coarse is faster at one thread on every platform. Optimistic is faster at two threads only on Platform 2; coarse is faster at 4, 8, and 12 threads on all platforms. Throughput does not increase with thread count because sorted insertion and minimum removal contend for the same list.
+
+\subsubsection{Priority Benchmark Comparison}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{../A2_2_Concurrent/output_Khai_Lap/priority_benchmark_comparison.png}
+\caption{Priority open-list benchmark comparison on Platform 1}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{../A2_2_Concurrent/output_M1/priority_benchmark_comparison.png}
+\caption{Priority open-list benchmark comparison on Platform 2}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{../A2_2_Concurrent/output_TRANG-PC/priority_benchmark_comparison.png}
+\caption{Priority open-list benchmark comparison on Platform 3}
+\end{figure}
+
+\subsection{Limitations}
+\begin{itemize}
+    \item Both implementations use linked-list traversal, so search and insertion are \(O(n)\); long lists increase the cost of every operation.
+    \item The optimistic implementation uses mutexes and retries, so it is neither lock-free nor wait-free.
+    \item Retired nodes accumulate until destruction, making memory usage proportional to removals during the object's lifetime.
+    \item The benchmarks use three platforms and synthetic random workloads. Different processors, list sizes, key distributions, and read/write mixes may change the results.
+    \item The priority adapter orders floating-point costs with an epsilon comparison. Epsilon-based comparisons can fail to form a strict weak ordering for arbitrary values, so integer or explicitly quantized priorities would be safer for a general-purpose priority queue.
+\end{itemize}
+
+\subsection{Conclusion}
+Both implementations passed the recorded correctness tests. Coarse-grained locking was faster with one thread; optimistic synchronization was faster for the set benchmark at higher thread counts, but not for the priority-list benchmark. The results show that synchronization performance depends on the data structure and workload.
