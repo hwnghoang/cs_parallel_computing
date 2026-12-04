@@ -1,0 +1,20 @@
+name: M1 (Hung)
+date: Thu Dec  3 23:01:07 UTC 2026
+uname: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+CPU(s):                                  16
+Model name:                              13th Gen Intel(R) Core(TM) i5-13400F
+Thread(s) per core:                      2
+Core(s) per socket:                      8
+Hypervisor vendor:                       Microsoft
+L1d cache:                               384 KiB (8 instances)
+L1i cache:                               256 KiB (8 instances)
+L2 cache:                                10 MiB (8 instances)
+L3 cache:                                20 MiB (1 instance)
+Vulnerability L1tf:                      Not affected
+compiler: g++ (GCC) 15.3.0
+
+How this was run: python3 test_correctness-v2.py --machine-name hung_linux (folder renamed to output_M1 afterwards)
+inside Docker (image gcc:15, Linux under WSL2 on Windows 11), because Windows Smart App Control
+blocks freshly compiled .exe files on this machine. Without --security-opt seccomp=unconfined the
+script's ThreadSanitizer check is skipped (Docker blocks a system call TSan needs); run separately
+with that option, TSan reported 0 data races in 10 stress runs per variant.

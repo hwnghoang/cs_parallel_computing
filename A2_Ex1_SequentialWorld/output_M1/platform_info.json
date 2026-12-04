@@ -1,0 +1,15 @@
+{
+  "platform": "Windows-11-10.0.26300-SP0",
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "processor": "13th Gen Intel(R) Core(TM) i5-13400F",
+  "logical_cpu_count": 16,
+  "memory_gb": 63.83,
+  "python": "3.15.0",
+  "python_executable": "C:\\Users\\User\\AppData\\Local\\Python\\pythoncore-3.15-64\\python.exe",
+  "packages": {
+    "networkx": "3.7",
+    "matplotlib": "3.11.2"
+  }
+}
