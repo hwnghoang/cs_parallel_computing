@@ -1,3 +1,3 @@
-# Unpacked by run_all.sh from hcmc.graph.gz (24 MB); commit only the .gz
+# Unpacked by run_all.sh from hcmc.graph.gz; commit only the .gz
 data/hcmc.graph
-results_*.tar.gz
+build/

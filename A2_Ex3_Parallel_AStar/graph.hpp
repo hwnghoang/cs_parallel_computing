@@ -16,19 +16,12 @@ constexpr Cost INF = std::numeric_limits<Cost>::max();
 struct Graph {
     struct Edge { int from, to; Cost length, time; };
 
-    std::vector<long long> osm_id;
     std::vector<double> lat, lon;
     std::vector<int> first;    // out-edges of u are edges[first[u] .. first[u+1])
     std::vector<Edge> edges;   // sorted by `from`
     double max_speed = 1;      // m/s
 
     int size() const { return static_cast<int>(lat.size()); }
-
-    void add_node(double la, double lo) {
-        osm_id.push_back(size());
-        lat.push_back(la);
-        lon.push_back(lo);
-    }
 
     // Call once after all nodes and edges have been added.
     void build() {
@@ -40,16 +33,18 @@ struct Graph {
     }
 };
 
+// File format (export_graph.py): "n m max_speed", then n lines "osm_id lat lon",
+// then m lines "from to length_mm time_ms".
 inline Graph load_graph(const std::string& path) {
     std::ifstream in(path);
     Graph g;
     std::size_t n = 0, m = 0;
     if (!(in >> n >> m >> g.max_speed)) throw std::runtime_error("cannot read " + path);
-    g.osm_id.resize(n);
     g.lat.resize(n);
     g.lon.resize(n);
     g.edges.resize(m);
-    for (std::size_t i = 0; i < n; i++) in >> g.osm_id[i] >> g.lat[i] >> g.lon[i];
+    long long osm_id;  // kept in the file to trace a node back to OpenStreetMap
+    for (std::size_t i = 0; i < n; i++) in >> osm_id >> g.lat[i] >> g.lon[i];
     for (Graph::Edge& e : g.edges) in >> e.from >> e.to >> e.length >> e.time;
     if (!in) throw std::runtime_error("truncated graph file " + path);
     g.build();
@@ -81,7 +76,6 @@ struct Heuristic {
     Cost operator()(int node, unsigned epoch) const {
         if (mode == HMode::Zero) return 0;
         double d = metres(node);
-        if (mode == HMode::Uncertain) d *= 0.8 + 0.4 * noise(node);
         if (mode == HMode::Dynamic) {
             // Speed profile of the reference notebook; 300 is its minimum, so the factor is <= 1.
             static constexpr double speeds[] = {350, 350, 500, 500, 600, 600, 550, 500, 400, 300,
@@ -94,19 +88,18 @@ struct Heuristic {
     // Estimated remaining time (second component of the vector cost).
     Cost time(int node) const {
         if (mode == HMode::Zero) return 0;
-        double d = metres(node);
-        if (mode == HMode::Uncertain) d *= 0.8 + 0.4 * noise(node);
-        return round_down(d / graph.max_speed * 1000);
+        return round_down(metres(node) / graph.max_speed * 1000);
     }
 
 private:
+    // Straight-line distance to the target; with Uncertain, multiplied by a factor in [0.8, 1.2).
     double metres(int node) const {
-        if (repeat == 1) return distance_m(graph, node, target);
+        double d = distance_m(graph, node, target);
         // Reading the target through a volatile stops the compiler from computing the
         // distance once and reusing it.
         volatile int other = target;
-        double d = 0;
-        for (int i = 0; i < repeat; i++) d = distance_m(graph, node, other);
+        for (int i = 1; i < repeat; i++) d = distance_m(graph, node, other);
+        if (mode == HMode::Uncertain) d *= 0.8 + 0.4 * noise(node);
         return d;
     }
 

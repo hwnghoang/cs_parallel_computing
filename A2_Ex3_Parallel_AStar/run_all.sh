@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds, tests and benchmarks on this machine. Results go to results/<name>/.
-#   ./run_all.sh platform1_hung
+#   ./run_all.sh platform1_name
 # Optional: PAIRS (default 5), REPS (default 3), CXX (default g++).
 set -euo pipefail
 cd "$(dirname "$0")"
 
 if [[ $# -ne 1 ]]; then
-    echo "usage: $0 <name>    (e.g. $0 platform2_trang)" >&2
+    echo "usage: $0 <name>    (e.g. $0 platform2_name)" >&2
     exit 1
 fi
 OUT="results/$1"
@@ -50,7 +50,3 @@ if [[ -n "$PYTHON" ]] && "$PYTHON" -c "import matplotlib" 2>/dev/null; then
 else
     echo "(no matplotlib: later run  python summarize.py $OUT)"
 fi
-
-tar -czf "results_$1.tar.gz" -C results "$1"
-echo
-echo "Done. Send this file back: $(pwd)/results_$1.tar.gz"

@@ -177,24 +177,29 @@ public:
     }
 };
 
-// ------------------------- lazy: take a node logically, unlink it later
+// ------------------ lazy: remove a node logically first, unlink it later
+//
+// As in the lazy list of lecture 06, `removed` is set before the node is unlinked. Two
+// differences: pop_min sets it with an atomic exchange instead of under the node's lock,
+// so that two threads cannot both get the node; and push validates `unlinked` rather
+// than `removed`, because a node that is removed but still linked is a valid place to insert.
 
 class LazyList : public OpenList {
     struct Node {
         Entry entry;
         std::atomic<Node*> next{nullptr};
-        std::atomic<bool> taken{false};  // logically removed by pop_min
-        bool unlinked = false;           // physically removed; guarded by lock
+        std::atomic<bool> removed{false};  // logically removed by pop_min
+        bool unlinked = false;             // physically removed; guarded by lock
         BackoffLock lock;
     };
     NodePools<Node> pools_;
     Node head_, tail_;
 
-    // Unlinks the taken nodes at the front. If another thread is doing it, leave it to them.
+    // Unlinks the removed nodes at the front. If another thread is doing it, leave it to them.
     void clean_front() {
         if (!head_.lock.try_lock()) return;
         Node* node = head_.next.load(std::memory_order_relaxed);
-        while (node->taken.load(std::memory_order_acquire)) {
+        while (node->removed.load(std::memory_order_acquire)) {
             std::lock_guard<BackoffLock> guard(node->lock);  // waits for a push after this node
             node->unlinked = true;
             Node* next = node->next.load(std::memory_order_relaxed);
@@ -221,7 +226,7 @@ public:
                 curr = curr->next.load(std::memory_order_acquire);
             }
             // Unlinking curr needs the lock of the node before it, so locking pred alone is
-            // enough. pred may be taken: until it is unlinked, inserting after it is valid.
+            // enough. pred may be removed: until it is unlinked, inserting after it is valid.
             std::lock_guard<BackoffLock> guard(pred->lock);
             if (pred->unlinked || pred->next.load(std::memory_order_relaxed) != curr) continue;
             node->next.store(curr, std::memory_order_relaxed);
@@ -230,13 +235,14 @@ public:
         }
     }
 
-    // The exchange on `taken` decides which thread gets a node. An entry pushed behind
-    // the scan is missed this time, so the result is only approximately the minimum.
+    // The exchange on `removed` decides which thread gets a node. An entry pushed behind
+    // the scan is missed this time, so the result is only approximately the minimum:
+    // this pop_min is not linearizable as a priority queue.
     bool pop_min(Entry& out, int) override {
         Node* node = head_.next.load(std::memory_order_acquire);
         for (; node != &tail_; node = node->next.load(std::memory_order_acquire)) {
-            if (node->taken.load(std::memory_order_relaxed)) continue;
-            if (node->taken.exchange(true, std::memory_order_acq_rel)) continue;
+            if (node->removed.load(std::memory_order_relaxed)) continue;
+            if (node->removed.exchange(true, std::memory_order_acq_rel)) continue;
             out = node->entry;
             clean_front();
             return true;

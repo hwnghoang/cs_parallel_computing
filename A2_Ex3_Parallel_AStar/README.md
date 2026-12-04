@@ -1,7 +1,7 @@
 # Assignment 2, Exercise 3: parallel A*
 
-Design and correctness argument: [EXPLANATION.md](EXPLANATION.md).
-Step-by-step guide for running it on a team member's machine (Vietnamese): [HUONG_DAN.md](HUONG_DAN.md).
+The design, correctness argument and results are in the report, section "The A* Algorithm in
+the Parallel World" (`doc/sections/ex3_ParallelWorld.tex`).
 
 | File | Content |
 |---|---|
@@ -10,22 +10,24 @@ Step-by-step guide for running it on a team member's machine (Vietnamese): [HUON
 | `open_lists.hpp` | OPEN lists: heap, sorted list, coarse, optimistic, lazy, sharded |
 | `astar.hpp`, `pareto.hpp` | Sequential and parallel A*, scalar and vector cost |
 | `test_astar.cpp`, `mutation_test.sh` | Correctness tests, and a test of the tests |
-| `bench_astar.cpp`, `summarize.py` | Benchmark, tables and plots |
-| `export_graph.py`, `check_export.py` | Make and check `data/*.graph` (need `networkx`) |
+| `bench_astar.cpp`, `summarize.py` | Benchmarks, tables and plots |
+| `run_all.sh` | Builds, tests and benchmarks; results go to `results/<name>/` |
+| `export_graph.py`, `check_export.py` | Make and check `data/*.graph` from Exercise 1's loader (need `networkx`) |
+| `results/` | Measured results, one folder per platform |
 
-## Run on your machine
+## Run
 
-Needs a C++20 compiler (GCC 11+ or Clang 15+; on Windows use the *MSYS2 UCRT64* shell).
-Plug in the laptop, close other programs, then:
+Needs a C++20 compiler (GCC 11 or later). The plots need Python with `matplotlib`.
 
 ```bash
-./run_all.sh platform2_name      # tests and benchmarks; results/platform2_name/
+./run_all.sh platform1_name
 ```
 
-The plots need `matplotlib`. Without it, run `python summarize.py results/platform2_name` elsewhere.
+Without a compiler on Windows, use Docker:
 
-On Windows, "Permission denied" when starting a program that was just built means that Smart
-App Control blocked it. Use Linux, or a machine without it.
+```bash
+docker run --rm -v "${PWD}:/work" -w /work gcc:15 bash -c "apt-get update -qq && apt-get install -y -qq python3-matplotlib > /dev/null && bash run_all.sh platform1_name"
+```
 
 ## Data
 
