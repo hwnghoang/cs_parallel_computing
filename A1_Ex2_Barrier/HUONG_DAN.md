@@ -27,11 +27,11 @@ Toàn bộ chỉ cần **một lệnh**, mất khoảng 10–20 phút.
 
 ## Bước 3: Chạy
 
-Giải nén `ex2_barrier.zip`. Mở terminal (Windows: cửa sổ **MSYS2 UCRT64**) và `cd` vào thư mục vừa giải nén.
-Ví dụ, nếu bạn giải nén ra `D:\Downloads\ex2_barrier`:
+Giải nén `A1_Ex2_Barrier.zip`. Mở terminal (Windows: cửa sổ **MSYS2 UCRT64**) và `cd` vào thư mục vừa giải nén.
+Ví dụ, nếu bạn giải nén ra `D:\Downloads\A1_Ex2_Barrier`:
 
 ```bash
-cd /d/Downloads/ex2_barrier
+cd /d/Downloads/A1_Ex2_Barrier
 ./run_all.sh platform2_trang      # thay bằng tên của bạn, không dấu, không khoảng trắng
 ```
 
@@ -49,7 +49,7 @@ Có thể sẽ có lúc màn hình đứng yên vài phút (khi số luồng b�
 
 ## Bước 4: Gửi kết quả
 
-Khi thấy dòng `Done. Send this file back: ...`, gửi lại file **`results_<tên>.tar.gz`** nằm trong thư mục `ex2_barrier`.
+Khi thấy dòng `Done. Send this file back: ...`, gửi lại file **`results_<tên>.tar.gz`** nằm trong thư mục `A1_Ex2_Barrier`.
 
 ## Nếu gặp lỗi
 
