@@ -1,13 +1,13 @@
 \section{Concurrent Sorted Set}
 
 \subsection{Executive Summary}
-This report compares two C++17 implementations of a sorted linked-list set: coarse-grained locking and optimistic synchronization. Both provide \texttt{add}, \texttt{remove}, and \texttt{contains}.
+This report compares two implementations of a sorted linked-list set: coarse-grained locking and optimistic synchronization. Both provide \texttt{add}, \texttt{remove}, and \texttt{contains}.
 
 \begin{itemize}
     \item Coarse-grained locking protects the whole list with one mutex. Optimistic synchronization locks and validates only adjacent nodes.
     \item The optimistic list retains removed nodes until destruction to avoid use-after-free.
     \item Both versions passed five correctness checks. A separate Linux ThreadSanitizer run found no data races in ten stress runs per version.
-    \item On Platform 2, the optimistic list reached 4.76$\times$ the coarse-list throughput at 12 threads for the read-heavy workload, but was slower with one thread.
+    \item On Platform 1, the optimistic list reached 3.05$\times$ the coarse-list throughput at 12 threads for the read-heavy workload, but was slower with one thread.
 \end{itemize}
 
 The implementation and test harness are in \texttt{A2\_2\_Concurrent}. Results from three platforms are labelled Platform 1, Platform 2, and Platform 3.
@@ -189,11 +189,28 @@ ThreadSanitizer & A separate Linux run reported zero data races in ten stress ru
 \end{tabularx}
 \end{table}
 
-The harness skips ThreadSanitizer on Windows. A separate run on Platform 2 used Linux under WSL2/Docker.
-
 \subsection{Performance and Scalability}
 \subsubsection{Experimental Setup}
-Platform 2 uses an Intel Core i5-13400F with 16 logical processors, Linux under WSL2 on Windows 11, and GCC 15.3.0. The program was compiled with \texttt{-O2} and \texttt{-pthread}. Results from all three platforms are included; because the other hardware specifications are unavailable, comparisons focus on the coarse/optimistic ratio within each platform.
+Platform 1 uses \texttt{output\_Khai\_Lap}, Platform 2 uses \texttt{output\_M1}, and Platform 3 uses \texttt{output\_TRANG-PC}. The host specifications are summarized below.
+
+\begin{table}[H]
+\centering
+\caption{Platform specifications}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3cm}XXX}
+\toprule
+\textbf{Specification} & \textbf{Platform 1} & \textbf{Platform 2} & \textbf{Platform 3} \\
+\midrow
+Operating system & Windows 11 (26300) & Windows 11 (26300) & Windows 10 (19045) \\
+Processor & Intel Core i7-13650HX ($\sim$2.6~GHz) & Intel Core i5-13400F & Intel Core i5-12400 \\
+Logical processors & 20 & 16 & 12 \\
+Memory & 23.71~GB & 63.83~GB & 15.68~GB \\
+Python & 3.13.6 & 3.15.0 & 3.15.0 \\
+Packages & NX 3.7, MPL 3.10.1 & NX 3.7, MPL 3.11.2 & NX 3.7, MPL 3.11.2 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The comparison tables report coarse/optimistic ratios within each platform; raw throughput is not directly comparable across different machines.
 
 \begin{table}[H]
 \centering
@@ -213,19 +230,21 @@ Reported throughput & Mean operations per second across the three trials \\
 
 Workers choose random keys and perform \texttt{contains}, \texttt{add}, or \texttt{remove} according to the selected read/write ratio. Throughput also depends on list length because each operation traverses the list.
 
+The per-thread tables below show Platform 1's results. The ratio tables summarize all three platforms.
+
 \subsubsection{Read-Heavy Workload}
 \begin{table}[H]
 \centering
-\caption{Read-heavy workload: throughput in thousand operations per second}
+\caption{Read-heavy workload on Platform 1: throughput in thousand operations per second}
 \begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
 \toprule
 \textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} & \textbf{Opt./Coarse} \\
 \midrow
-1 & 26.80 & 10.37 & 0.39$\times$ \\
-2 & 19.22 & 20.79 & 1.08$\times$ \\
-4 & 21.09 & 39.49 & 1.87$\times$ \\
-8 & 22.42 & 80.06 & 3.57$\times$ \\
-12 & 22.11 & 105.30 & 4.76$\times$ \\
+1 & 15.87 & 4.85 & 0.31$\times$ \\
+2 & 15.62 & 10.31 & 0.66$\times$ \\
+4 & 16.29 & 20.08 & 1.23$\times$ \\
+8 & 16.24 & 35.16 & 2.16$\times$ \\
+12 & 16.21 & 49.46 & 3.05$\times$ \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -233,16 +252,16 @@ Workers choose random keys and perform \texttt{contains}, \texttt{add}, or \text
 \subsubsection{Balanced Workload}
 \begin{table}[H]
 \centering
-\caption{Balanced workload: throughput in thousand operations per second}
+\caption{Balanced workload on Platform 1: throughput in thousand operations per second}
 \begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
 \toprule
 \textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} & \textbf{Opt./Coarse} \\
 \midrow
-1 & 28.54 & 10.76 & 0.38$\times$ \\
-2 & 20.64 & 20.38 & 0.99$\times$ \\
-4 & 20.35 & 39.05 & 1.92$\times$ \\
-8 & 20.34 & 72.38 & 3.56$\times$ \\
-12 & 21.49 & 88.92 & 4.14$\times$ \\
+1 & 16.74 & 5.07 & 0.30$\times$ \\
+2 & 16.27 & 10.45 & 0.64$\times$ \\
+4 & 15.64 & 20.29 & 1.30$\times$ \\
+8 & 15.59 & 33.25 & 2.13$\times$ \\
+12 & 14.81 & 49.58 & 3.35$\times$ \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -250,16 +269,16 @@ Workers choose random keys and perform \texttt{contains}, \texttt{add}, or \text
 \subsubsection{Write-Heavy Workload}
 \begin{table}[H]
 \centering
-\caption{Write-heavy workload: throughput in thousand operations per second}
+\caption{Write-heavy workload on Platform 1: throughput in thousand operations per second}
 \begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YYY}
 \toprule
 \textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} & \textbf{Opt./Coarse} \\
 \midrow
-1 & 26.62 & 9.81 & 0.37$\times$ \\
-2 & 20.42 & 18.71 & 0.92$\times$ \\
-4 & 20.04 & 27.32 & 1.36$\times$ \\
-8 & 18.31 & 63.61 & 3.47$\times$ \\
-12 & 20.31 & 80.44 & 3.96$\times$ \\
+1 & 15.93 & 4.91 & 0.31$\times$ \\
+2 & 16.75 & 10.38 & 0.62$\times$ \\
+4 & 15.93 & 19.92 & 1.25$\times$ \\
+8 & 16.05 & 33.62 & 2.09$\times$ \\
+12 & 16.39 & 47.83 & 2.92$\times$ \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -281,7 +300,7 @@ Platform 3 & 3.94$\times$ & 3.43$\times$ & 3.74$\times$ \\
 \end{tabularx}
 \end{table}
 
-Coarse-grained locking is faster at one thread on every platform. At 12 threads, optimistic synchronization is faster in all nine comparisons, by 2.92--4.76 times. On Platform 2, coarse throughput stays near 18,000--29,000 operations per second, while optimistic throughput increases with thread count. These results apply to the tested workloads and machines.
+Coarse-grained locking is faster at one thread on every platform. At 12 threads, optimistic synchronization is faster in all nine comparisons, by 2.92--4.76 times. On Platform 1, coarse throughput stays near 15,000--17,000 operations per second, while optimistic throughput increases with thread count. These results apply to the tested workloads and machines.
 
 \subsubsection{Benchmark Comparison}
 \begin{figure}[H]
@@ -309,16 +328,16 @@ The priority-list benchmark starts with 1,000 entries and runs equally likely pu
 
 \begin{table}[H]
 \centering
-\caption{Priority open-list throughput in million operations per second}
+\caption{Priority open-list throughput on Platform 1 in million operations per second}
 \begin{tabularx}{\textwidth}{>{\centering\arraybackslash}p{2cm}YY}
 \toprule
 \textbf{Threads} & \textbf{Coarse} & \textbf{Optimistic} \\
 \midrow
-1 & 28.21 & 9.87 \\
-2 & 5.25 & 7.04 \\
-4 & 5.02 & 4.86 \\
-8 & 4.05 & 3.24 \\
-12 & 3.02 & 2.36 \\
+1 & 26.43 & 3.76 \\
+2 & 11.05 & 2.29 \\
+4 & 11.81 & 1.53 \\
+8 & 10.83 & 1.40 \\
+12 & 11.40 & 1.40 \\
 \bottomrule
 \end{tabularx}
 \end{table}
