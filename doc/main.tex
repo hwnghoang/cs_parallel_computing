@@ -16,7 +16,7 @@
 \usepackage{listings}
 \usepackage{enumitem}
 \usepackage{listingsutf8}
-\usepackage{xcolor}
+\usepackage[dvipsnames]{xcolor}
 \usepackage{color}
 \usepackage[margin=1in]{geometry}
 \usepackage{caption}
@@ -90,6 +90,8 @@
 \usepackage{setspace}
 \usepackage{epsfig}
 \usepackage[dvipsnames]{xcolor}
+\usepackage{tikz}
+\usepackage{xcolor}
 \usepackage{tikz}
 \usepackage{xcolor}
 \usepackage{listings}
@@ -265,7 +267,7 @@ FACULTY OF COMPUTER SCIENCE AND ENGINEERING
 \vspace{1 cm}
 
 \begin{center}
-{\footnotesize Ho Chi Minh City, May 2026}
+{\footnotesize Ho Chi Minh City, Dec 2026}
 \end{center}
 \end{titlepage}
 
@@ -282,7 +284,7 @@ FACULTY OF COMPUTER SCIENCE AND ENGINEERING
 % \include{sections/ex3_counter}   % Exercise 3: Concurrent Counters
 
 \include{sections/ex1_SequentialWorld}     % Exercise 1: Sequential A* Algorithm
-% Exercise 2 (concurrent set) goes here
+\include{sections/ex2_ConcurrentSet}        % Exercise 2: Concurrent Sorted Set
 \include{sections/ex3_ParallelWorld}       % Exercise 3: Parallel A* Algorithm
 
 \newpage
